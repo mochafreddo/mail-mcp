@@ -1,0 +1,8 @@
+node_modules/
+.mail-mcp-state/
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.DS_Store
