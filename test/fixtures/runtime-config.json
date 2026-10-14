@@ -1,0 +1,19 @@
+{
+  "installRoot": "/nonexistent/mail-mcp/backend-v1",
+  "keychainPath": "/nonexistent/mail-mcp/login.keychain-db",
+  "keychainService": "org.example.mail-mcp.imap",
+  "username": "user@example.invalid",
+  "host": "imap.example.invalid",
+  "itemLabel": "Example INBOX",
+  "version": 1,
+  "accountId": "primary",
+  "mailbox": "INBOX",
+  "statePath": "/nonexistent/mail-mcp/state/mailbox-v2.json",
+  "expectedUidValidity": "777",
+  "statePolicy": "initialize-empty",
+  "startBoundary": {
+    "date": "2026-01-01",
+    "timeZone": "Etc/UTC",
+    "utc": "2026-01-01T00:00:00.000Z"
+  }
+}

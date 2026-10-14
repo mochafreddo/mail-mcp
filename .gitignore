@@ -18,3 +18,4 @@ state/
 *.png
 *.jpg
 .DS_Store
+.state-transfer-*/

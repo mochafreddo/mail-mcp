@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas,backendOutputs } from '../backend-protocol.js';
-import { PUBLIC_ACCOUNT,START_BOUNDARY } from '../mail-protocol.js';
+import { PUBLIC_ACCOUNT,START_BOUNDARY,CONFIG_DIGEST } from '../mail-protocol.js';
 import {errorField} from './external-errors.ts';
 import type {z} from 'zod';
 import type {Cursor} from './mail-protocol.ts';
@@ -15,13 +15,13 @@ export function createFixedBackendServer(mail:BackendMail,{secret=process.env.MA
   fetch:async(raw:unknown)=>mail.windowBody(backendSchemas.fetch.parse(raw)),
   search:async(raw:unknown)=>{
    const i=backendSchemas.search.parse(raw),f=i.filters;const from=f.from?.toLowerCase();
-   const data=backendOutputs.search.parse({account:PUBLIC_ACCOUNT,...record(await mail.page(i.window,{refreshSnapshot:false}))});
+   const data=backendOutputs.search.parse({account:PUBLIC_ACCOUNT,...record(await mail.page(i.window,{refreshSnapshot:false})),configDigest:CONFIG_DIGEST});
    return {...data,messages:data.messages.filter(m=>(f.unread===undefined||m.read===!f.unread)&&(!f.subject||m.subject.toLowerCase().includes(f.subject.toLowerCase()))&&(!from||m.from.some(a=>(a.name+' '+a.address).toLowerCase().includes(from)))).slice(0,i.limit)};
   }
  };
  for(const method of ['list','search','fetch'] as const)server.registerTool('mail_'+method,{description:'Fixed read-only bounded INBOX operation; no credential or executable parameters.',inputSchema:backendSchemas[method],annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}},async (raw:unknown)=>{
   try{
-   const output=backendOutputs[method].parse({account:PUBLIC_ACCOUNT,...record(await run[method](raw))});
+   const output=backendOutputs[method].parse({account:PUBLIC_ACCOUNT,...record(await run[method](raw)),configDigest:CONFIG_DIGEST});
    if('messages' in output&&output.messages.some(m=>Date.parse(m.receivedAt)<Date.parse(START_BOUNDARY.utc)))throw Error('OUTPUT_REJECTED');
    if('window' in output&&(output.window.upperUid-output.window.afterUid>200||output.messages.some(m=>m.uid<=output.window.afterUid||m.uid>output.window.upperUid)))throw Error('OUTPUT_REJECTED');
    if(hasSecret(output,secret))throw Error('OUTPUT_REJECTED');

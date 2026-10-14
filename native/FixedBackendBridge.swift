@@ -57,7 +57,7 @@ func verify(_ root: String) throws {
 }
 func readPassword(_ account: String, allowInteraction:Bool=false) throws -> String {
     let service: String
-    if account=="primary" { service="__KEYCHAIN_SERVICE__" }
+    if account=="__ACCOUNT_ID__" { service="__KEYCHAIN_SERVICE__" }
     else { throw BridgeFailure.account }
     let uiStatus=SecKeychainSetUserInteractionAllowed(allowInteraction)
     defer {if allowInteraction {_ = SecKeychainSetUserInteractionAllowed(false)}}
@@ -97,7 +97,7 @@ func start(_ account: String) throws -> Int32 {
     let child=Process()
     child.executableURL=URL(fileURLWithPath:installedRoot+"/payload/node")
     child.arguments=[installedRoot+"/payload/src/backend-index.js"]
-    child.environment=["PATH":"/usr/bin:/bin","MAIL_MCP_ACCOUNT":account,"MAIL_MCP_PASSWORD":password,"MAIL_MCP_HOST":"__IMAP_HOST__","MAIL_MCP_USER":"__IMAP_USER__","MAIL_MCP_START_UTC":"__START_UTC__","MAIL_MCP_TIME_ZONE":"__TIME_ZONE__"]
+    child.environment=["PATH":"/usr/bin:/bin","MAIL_MCP_ACCOUNT":account,"MAIL_MCP_PASSWORD":password,"MAIL_MCP_CONFIG":installedRoot+"/payload/runtime-config.json"]
     child.currentDirectoryURL=URL(fileURLWithPath:installedRoot+"/payload")
     child.standardInput=FileHandle.standardInput; child.standardOutput=FileHandle.standardOutput
     child.standardError=FileHandle.nullDevice
@@ -111,7 +111,7 @@ func start(_ account: String) throws -> Int32 {
     defer { sources.forEach { $0.cancel() } }
     child.waitUntilExit(); return child.terminationStatus
 }
-let approvedAccounts=["primary"]
+let approvedAccounts=["__ACCOUNT_ID__"]
 func itemChecks(_ accounts:[String],stopOnFailure:Bool=false,read:(String)throws->String)->[[String:Any]] {
     var records:[[String:Any]]=[];var stopped=false
     for account in accounts {
@@ -188,7 +188,7 @@ do {
         FileHandle.standardOutput.write(data);print("")
         exit(allOK ? 0:1)
     }
-    guard argument=="primary" else {throw BridgeFailure.input}
+    guard argument=="__ACCOUNT_ID__" else {throw BridgeFailure.input}
     exit(try start(argument))
 } catch {
     if let problem=error as? KeychainStatusFailure {

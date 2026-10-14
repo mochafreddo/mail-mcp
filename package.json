@@ -9,9 +9,10 @@
   "scripts": {
     "start": "node src/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --test test/*.test.js",
+    "test": "npm run typecheck && node --import ./test/setup.mjs --test test/*.test.js",
     "build:backend": "node scripts/split-build.mjs backend",
-    "build:workflow": "node scripts/split-build.mjs workflow"
+    "build:workflow": "node scripts/split-build.mjs workflow",
+    "state:transfer": "node src/state-transfer.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

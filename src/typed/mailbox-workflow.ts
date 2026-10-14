@@ -1,19 +1,15 @@
-import os from 'node:os';
-import path from 'node:path';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { cursorSchema,duplicateKey } from '../mail-protocol.js';
 import { withStateStore } from './atomic-store.ts';
-import { PUBLIC_ACCOUNT,START_BOUNDARY } from '../mail-protocol.js';
+import { PUBLIC_ACCOUNT,START_BOUNDARY,RUNTIME_CONFIG } from '../mail-protocol.js';
 import type { Save } from './atomic-store.ts';
-export const MAILBOX_STATE=process.env.MAIL_MCP_STATE_PATH || path.join(os.homedir(),'.local/state/mail-mcp/mailbox-v2.json');
+export const MAILBOX_STATE=RUNTIME_CONFIG.statePath;
+export const mailboxStateSchema=createStateSchema(RUNTIME_CONFIG);
+export type {MailboxState} from './state-contract.ts';
+import {createStateSchema} from './state-contract.ts';
+import type {MailboxState} from './state-contract.ts';
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
-const positive=z.number().int().min(1).max(4294967295);
-const pending=z.object({uid:positive,window:cursorSchema,deliveryId:hash,dedupKey:hash.nullable(),phase:z.enum(['ready','uncertain'])}).strict();
-export const mailboxStateSchema=z.object({version:z.literal(2),account:z.literal(PUBLIC_ACCOUNT),mailbox:z.literal('INBOX'),startBoundary:z.object({date:z.literal(START_BOUNDARY.date),timeZone:z.literal(START_BOUNDARY.timeZone),utc:z.literal(START_BOUNDARY.utc)}).strict(),cursor:cursorSchema.nullable(),pending:pending.nullable(),delivered:z.array(hash).max(2000),accepted:z.array(z.object({deliveryId:hash,acceptanceRefHash:hash}).strict()).max(2000)}).strict().superRefine((s,c)=>{
-  if(s.pending&&(!s.cursor||s.pending.window.uidValidity!==s.cursor.uidValidity||s.pending.uid<=s.cursor.afterUid||s.pending.uid<=s.pending.window.afterUid||s.pending.uid>s.pending.window.upperUid||s.pending.window.upperUid-s.pending.window.afterUid>200||s.pending.window.upperUid>s.cursor.upperUid))c.addIssue({code:'custom',message:'Invalid pending bounds'});
-});
-export type MailboxState=z.infer<typeof mailboxStateSchema>;
 export type Cursor=z.infer<typeof cursorSchema>;
 export type MailMessage={uid:number;receivedAt:string;messageId?:string|null;date?:string|null;size?:number;from?:unknown[]};
 export type MailBody={readStatePreserved:boolean;[key:string]:unknown};
@@ -37,8 +33,11 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
   const request=workflowRequest.parse(raw);
   return store(async(state,save)=>{
     const commit=async (candidate:MailboxState)=>{await save(mailboxStateSchema.parse(candidate));Object.assign(state,candidate);};
+    if(!state.cursor&&RUNTIME_CONFIG.statePolicy==='resume-only')throw Error('MIGRATION_REQUIRED');
     if(request.action==='status')return {status:!state.cursor?'EXPLICIT_START_REQUIRED':state.pending?.phase==='uncertain'?'DELIVERY_RECONCILIATION_REQUIRED':'READY',account:PUBLIC_ACCOUNT,startBoundary:state.startBoundary,cursor:state.cursor,pending:state.pending?{deliveryId:state.pending.deliveryId,phase:state.pending.phase}:null};
     if(request.action==='init'){
+      if(RUNTIME_CONFIG.statePolicy!=='initialize-empty')throw Error('MIGRATION_REQUIRED');
+      if(request.uidValidity!==RUNTIME_CONFIG.expectedUidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
       if(state.cursor)throw Error('ALREADY_INITIALIZED');
       const c=structuredClone(state);c.cursor={uidValidity:request.uidValidity,afterUid:request.afterUid,upperUid:request.afterUid};await commit(c);
       return {status:'INITIALIZED_EXPLICIT_BOUNDARY',cursor:c.cursor};

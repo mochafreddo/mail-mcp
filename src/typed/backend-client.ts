@@ -19,8 +19,8 @@ function checked(raw:unknown){
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { backendSchemas as catchupSchemas } from '../backend-protocol.js';
-import { PUBLIC_ACCOUNT } from '../mail-protocol.js';
-export const BACKEND_BRIDGE=process.env.MAIL_MCP_BRIDGE || '/nonexistent/mail-mcp/MailMcpBridge';
+import { PUBLIC_ACCOUNT,RUNTIME_CONFIG,CONFIG_DIGEST } from '../mail-protocol.js';
+export const BACKEND_BRIDGE=RUNTIME_CONFIG.installRoot+'/MailMcpBridge';
 export async function withMailClient<T>(action:(call:Call)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
   if(!transportFactory&&(!BACKEND_BRIDGE.startsWith('/')||/[\x00-\x1f\x7f]/.test(BACKEND_BRIDGE)))throw Error('MCP_UNAVAILABLE');
   const transport:ClientTransport=transportFactory?transportFactory():new StdioClientTransport({command:BACKEND_BRIDGE,args:[PUBLIC_ACCOUNT],env:{PATH:'/usr/bin:/bin'},stderr:'pipe'});
@@ -37,13 +37,17 @@ export async function withMailClient<T>(action:(call:Call)=>Promise<T>,transport
     try{await client.connect(transport,{timeout:10000});}catch{throw Error(failure||'MCP_UNAVAILABLE');}
     const listed=await client.listTools();
     if(JSON.stringify(listed.tools.map(t=>t.name).sort())!==JSON.stringify(['mail_fetch','mail_list','mail_search']))throw Error('MCP_UNAVAILABLE');
+    const inspection=await client.callTool({name:'mail_list',arguments:{account:PUBLIC_ACCOUNT,inspect:true}},undefined,{timeout:35000});
+    if(inspection.isError||errorField(inspection.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
   })();
   try{
     return await action(async (request:unknown)=>{
       const {name,args}=checked(request);
       // Workflow holds the state lock before this lazy first network access.
       await ensure();
-      return client.callTool({name,arguments:args},undefined,{timeout:35000});
+      const result=await client.callTool({name,arguments:args},undefined,{timeout:35000});
+      if(!result.isError&&errorField(result.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
+      return result;
     });
   }finally{await client.close();}
 }

@@ -1,3 +1,4 @@
+import {readRuntimeConfig} from './runtime-config.ts';
 import { ImapFlow } from 'imapflow';
 import type {ImapFlowOptions,MailboxObject,MailboxLockObject,FetchMessageObject,MessageAddressObject,SearchObject} from 'imapflow';
 import { errorField } from './external-errors.ts';
@@ -26,16 +27,12 @@ export const schemas = {
 };
 
 export function readConfig(env:NodeJS.ProcessEnv = process.env):MailConfig {
-  // No credential files, keychain, browser session or automatic environment-file loading.
-  const host = env.MAIL_MCP_HOST;
-  const user = env.MAIL_MCP_USER;
-  const pass = env.MAIL_MCP_PASSWORD;
-  if (!host || !user || !pass) throw new MailError('CONFIG_REQUIRED');
-  if (! /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(host) || !/^[^\x00-\x20\x7f]{1,254}$/.test(user) || pass.length>4096 ||
-      (env.MAIL_MCP_PORT && env.MAIL_MCP_PORT !== '993') || env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
-    throw new MailError('CONFIG_REJECTED');
-  }
-  return { host, user, pass, allowedMailboxes: ['INBOX'] };
+  let config:ReturnType<typeof readRuntimeConfig>;
+  try{config=readRuntimeConfig(env);}catch(e){throw new MailError(e instanceof Error&&e.message==='CONFIG_REQUIRED'?'CONFIG_REQUIRED':'CONFIG_REJECTED');}
+  const pass=env.MAIL_MCP_PASSWORD;
+  if(env.NODE_TLS_REJECT_UNAUTHORIZED==='0'||env.MAIL_MCP_HOST||env.MAIL_MCP_USER||env.MAIL_MCP_PORT||(env.MAIL_MCP_ACCOUNT&&env.MAIL_MCP_ACCOUNT!==config.accountId))throw new MailError('CONFIG_REJECTED');
+  if(!pass||pass.length>4096)throw new MailError('CONFIG_REQUIRED');
+  return {host:config.host,user:config.username,pass,allowedMailboxes:['INBOX']};
 }
 
 export function imapOptions(config:MailConfig):ImapFlowOptions {

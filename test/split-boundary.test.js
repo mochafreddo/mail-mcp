@@ -20,6 +20,7 @@ test('fixed backend rejects other accounts, host/command/secret injection, overs
  {name:'mail_list',arguments:{account,baseline:true}},
  {name:'mail_fetch',arguments:{account,uid:1,uidValidity:'777',window:{...window,upperUid:201}}},
  {name:'mail_fetch',arguments:{account,uid:2,uidValidity:'777',window}},
+ {name:'mail_list',arguments:{account,cursor:{uidValidity:'888',afterUid:0,upperUid:1}}},
  {name:'mail_delete',arguments:{account,uid:1}}
  ]){const r=await c.callTool(request);assert.equal(r.isError,true);assert.ok(!JSON.stringify(r).includes(secret));}
  });assert.equal(accesses,0);
@@ -64,12 +65,21 @@ test('workflow-only update changes workflow bytes but leaves frozen helper, sign
   assert.ok(existsSync(backend+'/payload/src/typed/backend-server.ts'));
   assert.ok(!existsSync(backend+'/payload/node_modules/typescript'));
   const client=new Client({name:'split-probe',version:'1'});
-  const transport=new StdioClientTransport({command:backend+'/payload/node',args:[backend+'/payload/src/backend-index.js'],cwd:tmp+'/workflow-b',env:{PATH:'/usr/bin:/bin',MAIL_MCP_ACCOUNT:account,MAIL_MCP_PASSWORD:secret},stderr:'pipe'});
+  const transport=new StdioClientTransport({command:backend+'/payload/node',args:[backend+'/payload/src/backend-index.js'],cwd:tmp+'/workflow-b',env:{PATH:'/usr/bin:/bin',MAIL_MCP_ACCOUNT:account,MAIL_MCP_PASSWORD:secret,MAIL_MCP_CONFIG:backend+'/payload/runtime-config.json'},stderr:'pipe'});
   let errors='';transport.stderr.on('data',c=>errors+=c);
   await client.connect(transport);const tools=await client.listTools();assert.deepEqual(tools.tools.map(t=>t.name).sort(),['mail_fetch','mail_list','mail_search']);
   const rejected=await client.callTool({name:'mail_list',arguments:{account,inspect:true,command:'../workflow-b/src/typed/mailbox-workflow.ts'}});assert.equal(rejected.isError,true);
   await client.close();assert.equal(existsSync(marker),false);assert.ok(!errors.includes(secret));
   const gate=spawnSync(backend+'/MailMcpBridge',[account],{encoding:'utf8'});assert.equal(gate.stderr,'INSTALLATION_NOT_APPROVED\n');
   assert.equal(built.helperSha256,before.MailMcpBridge);
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+
+test('build closure rejects a dynamic relative import outside the declared workflow payload',async()=>{
+ const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-')),source=tmp+'/source';
+ try{
+ for(const n of WORKFLOW_FILES){await mkdir(path.dirname(source+'/src/'+n),{recursive:true});await copyFile(project+'/src/'+n,source+'/src/'+n);}
+ await writeFile(source+'/src/backend-request.js',"await import('./not-in-declared-payload.js');\n");
+ await assert.rejects(buildWorkflow(project,tmp+'/rejected',{sourceProject:source}),{message:'SOURCE_CLOSURE_REJECTED'});
  }finally{await rm(tmp,{recursive:true,force:true});}
 });
