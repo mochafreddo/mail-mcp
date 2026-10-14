@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp,readFile,rm,stat,writeFile } from 'node:fs/promises';
+import os from 'node:os';import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-workflow.js';
+import { withStateStore } from '../src/typed/atomic-store.ts';
+import { SingleAccountMail } from '../src/mailbox-runtime.js';
+import {createFixedBackendServer as createCatchupServer} from '../src/backend-server.js';
+import { withMailClient } from '../src/backend-client.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+async function fixture(run){const dir=await mkdtemp(path.join(os.tmpdir(),'mailbox-workflow-'));const file=path.join(dir,'state.json');let upper=0,validity='777',fail=false;const calls=[];
+ const mail={page:async(c,o)=>{if(validity!==c.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');const top=o.refreshSnapshot?upper:c.upperUid;const end=Math.min(top,c.afterUid+200);calls.push([c.afterUid,end]);return {uidValidity:validity,messages:Array.from({length:end-c.afterUid},(_,i)=>({uid:c.afterUid+i+1,messageId:`<${c.afterUid+i+1}@example.invalid>`,date:'2026-10-14',receivedAt:'2026-10-14T00:00:00.000Z',size:42,from:[]})),window:{uidValidity:validity,afterUid:c.afterUid,upperUid:end},nextCursor:{uidValidity:validity,afterUid:end,upperUid:top},hasMore:end<top};},
+ windowBody:async i=>{if(fail)throw Error('BODY_FAILED');if(i.uidValidity!==validity)throw Error('UIDVALIDITY_RESET_REQUIRED');return {uid:i.uid,text:'synthetic-private-body',subject:'synthetic-private-subject',readStatePreserved:true};}};
+ const call=r=>workflow(r,{file,mail});try{await run({file,dir,mail,call,calls,add:n=>upper+=n,reset:()=>validity='888',fail:v=>fail=v});}finally{await rm(dir,{recursive:true,force:true});}}
+test('explicit initial boundary required; never silently baselines to newest or overwrites',()=>fixture(async f=>{
+ f.add(7);await assert.rejects(f.call({action:'next'}),{message:'EXPLICIT_START_REQUIRED'});assert.equal(f.calls.length,0);
+ await f.call({action:'init',uidValidity:'777',afterUid:0});await assert.rejects(f.call({action:'init',uidValidity:'777',afterUid:0}),{message:'ALREADY_INITIALIZED'});
+ assert.equal((await f.call({action:'next'})).body.uid,1);
+}));
+test('607 offline arrivals resume across invocations and >5 page spans without content in atomic state',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(607);
+ for(let uid=1;uid<=607;uid++){const next=await f.call({action:'next'});assert.equal(next.body.uid,uid);await f.call({action:'skip',deliveryId:next.deliveryId});}
+ assert.equal((await f.call({action:'next'})).status,'CAUGHT_UP');
+ const saved=await readFile(f.file,'utf8');assert.doesNotMatch(saved,/synthetic|subject|password|text|example/);assert.equal(JSON.parse(saved).cursor.afterUid,607);assert.equal((await stat(f.file)).mode&0o777,0o600);
+ assert.ok(f.calls.every(([a,b])=>b-a<=200));
+}));
+test('reserve before parent send; ambiguous send halts with no automatic retry; accepted ack idempotent',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(2);const n=await f.call({action:'next'});
+ assert.equal((await f.call({action:'reserve',deliveryId:n.deliveryId})).status,'SEND_RESERVED');
+ assert.equal((await f.call({action:'reserve',deliveryId:n.deliveryId})).status,'DELIVERY_RECONCILIATION_REQUIRED');
+ assert.equal((await f.call({action:'next'})).status,'DELIVERY_RECONCILIATION_REQUIRED');
+ await assert.rejects(f.call({action:'skip',deliveryId:n.deliveryId}),{message:'DELIVERY_RECONCILIATION_REQUIRED'});
+ const accepted={action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'synthetic-parent-send-ref'};
+ assert.equal((await f.call(accepted)).meaning,'PARENT_SEND_ACCEPTANCE_NOT_USER_READ_OR_FINAL_DELIVERY');
+ assert.equal((await f.call(accepted)).alreadyRecorded,true);assert.equal((await f.call({action:'next'})).body.uid,2);
+ assert.doesNotMatch(await readFile(f.file,'utf8'),/synthetic-parent-send-ref/);
+}));
+test('definitively unsent notification can be explicitly retried with same deliveryId; forged evidence rejected',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(1);const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});
+ await assert.rejects(f.call({action:'not-sent',deliveryId:n.deliveryId,evidence:'timeout'}));
+ await f.call({action:'not-sent',deliveryId:n.deliveryId,evidence:'definitive_rejection'});
+ assert.equal((await f.call({action:'next'})).deliveryId,n.deliveryId);
+}));
+test('body failure and UIDVALIDITY change preserve checkpoint and pending; no implicit reset',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(8);f.fail(true);await assert.rejects(f.call({action:'next'}),{message:'BODY_FAILED'});
+ const before=await readFile(f.file,'utf8');assert.equal(JSON.parse(before).cursor.afterUid,0);
+ f.fail(false);assert.equal((await f.call({action:'next'})).body.uid,1);f.reset();await assert.rejects(f.call({action:'next'}),{message:'UIDVALIDITY_RESET_REQUIRED'});assert.equal(await readFile(f.file,'utf8'),before);
+}));
+test('concurrent state operation fails closed and atomic commit failure keeps previous checkpoint',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ await withStateStore(async()=>{await assert.rejects(f.call({action:'status'}),{message:'STATE_LOCKED'});},f.file,{schema:mailboxStateSchema,initial:initialMailboxState});
+ const previous=await readFile(f.file,'utf8');
+ const store=async(action)=>{const s=JSON.parse(previous);await action(s,async()=>{throw Error('DISK_FAILURE');});};
+ await assert.rejects(workflow({action:'init',uidValidity:'777',afterUid:0},{store:async action=>action(initialMailboxState(),async()=>{throw Error('DISK_FAILURE');})}),{message:'DISK_FAILURE'});
+ assert.equal(await readFile(f.file,'utf8'),previous);
+ await writeFile(f.file+'.lock','synthetic-stale-lock');await assert.rejects(f.call({action:'status'}),{message:'STATE_LOCKED'});
+}));
+test('delivered Message-ID plus metadata dedup skips repeated UID occurrence; missing ID does not',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(3);const original=f.mail.page;
+ f.mail.page=async(...args)=>{const r=await original(...args);for(const m of r.messages)m.messageId=m.uid===3?null:'<same@example.invalid>';return r;};
+ const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});await f.call({action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'ref'});
+ assert.equal((await f.call({action:'next'})).body.uid,3);
+}));
+test('MCP rejects latest-baseline and other account; same SDK transport drives page and body',async()=>{
+ const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',receivedAt:'2026-10-14T00:00:00.000Z',size:4,read:false};
+ const mail={page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};
+ const server=createCatchupServer(mail);const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);
+ try{await withMailClient(async call=>{
+ await assert.rejects(call({name:'mail_list',arguments:{account:'other'}}),{message:'ACCOUNT_REJECTED'});
+ await assert.rejects(call({name:'mail_list',arguments:{account:'primary',baseline:true}}), /./);
+ const r=await call({name:'mail_list',arguments:{account:'primary',cursor:{uidValidity:'777',afterUid:0,upperUid:0},refreshSnapshot:true}});assert.equal(r.structuredContent.messages.length,1);
+ const body=await call({name:'mail_fetch',arguments:{account:'primary',uid:1,uidValidity:'777',window:r.structuredContent.window}});assert.equal(body.structuredContent.readStatePreserved,true);
+ },()=>a);}finally{await server.close();}
+});
+test('Mailbox catchup page operations reuse one authentication and EXAMINE locks',async()=>{
+ let connects=0;const c=new EventEmitter();Object.assign(c,{connect:async()=>connects++,close:()=>{},mailbox:{uidValidity:777n,uidNext:3,readOnly:true},getMailboxLock:async(_b,o)=>{assert.equal(o.readOnly,true);return {release(){}};},fetchAll:async()=>[]});
+ const mail=new SingleAccountMail({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c});
+ await mail.page({uidValidity:'777',afterUid:0,upperUid:2});await mail.page({uidValidity:'777',afterUid:2,upperUid:2});assert.equal(connects,1);mail.close();
+});
+test('acceptance checkpoint failure leaves uncertain send blocked; retry acknowledgement does not resend',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(1);const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});
+ const original=await readFile(f.file,'utf8');
+ await assert.rejects(workflow({action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'ref'},{store:async action=>action(JSON.parse(original),async()=>{throw Error('DISK_FAILURE');})}),{message:'DISK_FAILURE'});
+ assert.equal(await readFile(f.file,'utf8'),original);assert.equal((await f.call({action:'next'})).status,'DELIVERY_RECONCILIATION_REQUIRED');
+ await f.call({action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'ref'});assert.equal((await f.call({action:'next'})).status,'CAUGHT_UP');
+}));
+test('sparse UID gaps checkpoint in bounded pages; later arrivals wait for next fixed snapshot',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(405);const original=f.mail.page;
+ f.mail.page=async(...args)=>{const r=await original(...args);r.messages=r.messages.filter(m=>m.uid>400);return r;};
+ const n=await f.call({action:'next'});assert.equal(n.body.uid,401);f.add(3);
+ for(let uid=401;uid<=405;uid++){const next=await f.call({action:'next'});assert.equal(next.body.uid,uid);await f.call({action:'skip',deliveryId:next.deliveryId});}
+ assert.equal((await f.call({action:'next'})).body.uid,406);
+}));
+test('schema rejects stored content and foreign account',()=>{
+ assert.equal(mailboxStateSchema.safeParse({...initialMailboxState(),body:'private'}).success,false);
+ assert.equal(mailboxStateSchema.safeParse({...initialMailboxState(),account:'other'}).success,false);
+});
+test('reconciliation-only parent action does not start MCP or authenticate',async()=>{
+ const [a]=InMemoryTransport.createLinkedPair();let started=false;a.start=async()=>{started=true;throw Error('must not start');};
+ const result=await withMailClient(async()=>({status:'DELIVERY_RECONCILIATION_REQUIRED'}),()=>a);
+ assert.equal(result.status,'DELIVERY_RECONCILIATION_REQUIRED');assert.equal(started,false);
+});
+test('2026-01-01 UTC midnight is inclusive and uses receipt time, never sender Date',async()=>{
+ const dates=[new Date('2025-12-31T23:59:59.999Z'),new Date('2026-01-01T00:00:00.000Z'),new Date('2026-01-01T00:00:00.000Z')];
+ const c=new EventEmitter(),headers=[];
+ Object.assign(c,{connect:async()=>{},close:()=>{},mailbox:{uidValidity:777n,uidNext:4,readOnly:true},getMailboxLock:async()=>({release(){}}),fetchAll:async(range,q)=>{
+ if(!q.envelope){assert.equal(q.internalDate,true);return dates.map((internalDate,i)=>({uid:i+1,internalDate}));}
+ headers.push(range);return [2,3].map(uid=>({uid,internalDate:dates[uid-1],envelope:{date:new Date('2000-01-01')},flags:new Set()}));}});
+ const mail=new SingleAccountMail({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c});
+ const result=await mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true});
+ assert.deepEqual(headers,['2,3']);assert.deepEqual(result.messages.map(m=>m.uid),[2,3]);assert.equal(result.messages[0].receivedAt,'2026-01-01T00:00:00.000Z');mail.close();
+});
+test('workflow persists fixed UTC boundary, skips older receipt before body and rejects alternative UID baseline',()=>fixture(async f=>{
+ await assert.rejects(f.call({action:'init',uidValidity:'777',afterUid:8}));
+ await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(2);const original=f.mail.page;
+ f.mail.page=async(...args)=>{const r=await original(...args);for(const m of r.messages)m.receivedAt=m.uid===1?'2025-12-31T23:59:59.999Z':'2026-01-01T00:00:00.000Z';return r;};
+ assert.equal((await f.call({action:'next'})).body.uid,2);
+ assert.deepEqual((await f.call({action:'status'})).startBoundary,{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'});
+}));

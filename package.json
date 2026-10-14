@@ -1,19 +1,26 @@
 {
   "name": "mail-mcp",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test test/*.test.js"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && node --test test/*.test.js",
+    "build:backend": "node scripts/split-build.mjs backend",
+    "build:workflow": "node scripts/split-build.mjs workflow"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
     "imapflow": "2.4.0",
     "mailparser": "3.9.38",
     "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "typescript": "7.0.2"
   }
 }

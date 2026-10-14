@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
+import { spawnSync } from 'node:child_process';
 import { LocalMail, textPart, LOCAL_BODY_BYTES } from '../src/local-mail.js';
-import { executeLocal } from '../src/local-request.js';
+import { executeLocal } from '../src/local-client.js';
 
 function fixture({changed=false,empty=false,noText=false}={}) {
   const calls=[]; const c=new EventEmitter();
@@ -60,4 +61,10 @@ test('brief returns one message excerpt and minimal metadata without raw body/ad
 test('text part selector skips named/attached and forwarded content, prefers inline plain text',()=>{
   assert.equal(textPart({type:'multipart/mixed',childNodes:[{type:'text/plain',part:'1',parameters:{name:'file.txt'}},{type:'message/rfc822',part:'2',childNodes:[{type:'text/plain',part:'2.1'}]},{type:'text/html',part:'3'},{type:'text/plain',part:'4'}]}).selected.part,'4');
   assert.equal(textPart({type:'text/plain'}).selected.part,'1');
+});
+test('local CLI has fixed safe errors without credentials or raw request echo',()=>{
+  const check=spawnSync(process.execPath,['src/local-client.js','check'],{encoding:'utf8',env:{PATH:process.env.PATH}});
+  assert.equal(check.status,1);assert.equal(JSON.parse(check.stdout).error,'CONFIG_REQUIRED');assert.equal(check.stderr,'');
+  const bad=spawnSync(process.execPath,['src/local-client.js','request'],{encoding:'utf8',input:'{"op":"list","password":"synthetic-hidden"}',env:{PATH:process.env.PATH}});
+  assert.equal(bad.status,1);assert.equal(JSON.parse(bad.stdout).error,'LOCAL_INPUT_REJECTED');assert.doesNotMatch(bad.stdout+bad.stderr,/synthetic-hidden/);
 });

@@ -1,0 +1,10 @@
+{
+  "installRoot": "/nonexistent/mail-mcp/backend-v1",
+  "keychainPath": "/nonexistent/mail-mcp/login.keychain-db",
+  "keychainService": "org.example.mail-mcp.imap",
+  "username": "user@example.invalid",
+  "host": "imap.example.invalid",
+  "itemLabel": "Example INBOX",
+  "startUtc": "2026-01-01T00:00:00.000Z",
+  "timeZone": "Etc/UTC"
+}
