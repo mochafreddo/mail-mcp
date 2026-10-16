@@ -15,13 +15,13 @@ test('real ImapFlow loopback AUTH=PLAIN refusal is attempted once and returns on
     });
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
-  const mail=new SingleSessionMail({account:'other',reserveAttempt:async()=>{},
-    config:()=>({host:'imap.other.invalid',user:'synthetic',pass:'synthetic',allowedMailboxes:['INBOX']}),
+  const mail=new SingleSessionMail({account:'primary',reserveAttempt:async()=>{},
+    config:()=>({host:'imap.example.invalid',user:'synthetic',pass:'synthetic',allowedMailboxes:['INBOX']}),
     clientFactory:options=>new ImapFlow({...options,host:'127.0.0.1',port:server.address().port,secure:false,doSTARTTLS:false})});
   try {
     await assert.rejects(mail.latest(1),{code:'AUTH_FAILED'});await assert.rejects(mail.latest(1),{code:'AUTH_FAILED'});
     assert.equal(authCommands,1);assert.equal(connections,1);
-    assert.deepEqual(mail.diagnostic,{error:'AUTH_FAILED',serverResponseCode:'AUTHORIZATIONFAILED',taggedStatus:'NO'});
+    assert.deepEqual(mail.diagnostic,{error:'AUTH_FAILED',serverResponseCode:'AUTHORIZATIONFAILED',responseCodeClass:'ALLOWLISTED',taggedStatus:'NO',authMethod:'PLAIN',authCommandCount:1});
     assert.doesNotMatch(JSON.stringify(mail.diagnostic),/synthetic|private reason/);
   }finally{mail.close();for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));}
 });

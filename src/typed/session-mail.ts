@@ -1,17 +1,20 @@
+import type {AuthMethod} from './diagnostic-status.ts';
 import type {MailboxLockObject} from 'imapflow';
 import type {MailOptions,ReadClient} from './mail.ts';
-import {errorField} from './external-errors.ts';
 import { ImapFlow } from 'imapflow';
 import { LocalMail } from '../local-mail.js';
 import { MailError, imapOptions } from '../mail.js';
 import { accountConfig } from '../accounts.js';
-import { authenticationDiagnostic } from '../diagnostic-status.js';
+import { authenticationDiagnostic,observeAuthentication,dispatchResponseDiagnostic } from '../diagnostic-status.js';
 
 export type DiagnosticOptions=MailOptions&{account:string;reserveAttempt?:()=>Promise<void>};
 export class SingleSessionMail extends LocalMail {
   reserveAttempt:()=>Promise<void>;
   attempts:number;
-  diagnostic:(ReturnType<typeof authenticationDiagnostic>&{taggedStatus:string})|null;
+  diagnostic:(ReturnType<typeof authenticationDiagnostic>&{authMethod:AuthMethod;authCommandCount:number})|null;
+  authMethod:AuthMethod='NOT_OBSERVED';
+  authCommandCount=0;
+  dispatchDiagnostic:ReturnType<typeof dispatchResponseDiagnostic>|null=null;
   initializing?:Promise<ImapFlow>;
   client?:ImapFlow;
   constructor({account,config=()=>accountConfig(account),clientFactory=o=>new ImapFlow(o),reserveAttempt=async()=>{}}:DiagnosticOptions) {
@@ -19,7 +22,13 @@ export class SingleSessionMail extends LocalMail {
   }
   initialize() {
     if(!this.initializing) this.initializing=(async()=>{
-      const config=this.config();this.client=this.clientFactory(imapOptions(config));this.client.on('error',()=>{});
+      const config=this.config();if(config.pass.includes('\0'))throw new MailError('CONFIG_REJECTED');
+      this.client=this.clientFactory(imapOptions(config));this.client.on('error',()=>{});
+      const observed=observeAuthentication(this.client,method=>{
+        if(this.authCommandCount>=1)throw new MailError('AUTH_ATTEMPT_ALREADY_RESERVED');
+        this.authCommandCount++;this.authMethod=method;
+      },safe=>{this.dispatchDiagnostic=safe;});
+      if(!observed&&this.client instanceof ImapFlow)throw new MailError('AUTH_OBSERVER_UNAVAILABLE');
       await this.reserveAttempt();this.attempts++;
       await this.client.connect();
       return this.client;
@@ -37,9 +46,9 @@ export class SingleSessionMail extends LocalMail {
         return await operation(client as ReadClient);
       })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{this.close();reject(new MailError('TIMEOUT'));},30000);})]);
     }catch(error){
-      if(error instanceof MailError) throw error;
+      if(error instanceof MailError){this.close();throw error;}
       const details=authenticationDiagnostic(error);
-      this.diagnostic={...details,taggedStatus:errorField(error,'responseStatus')==='NO'?'NO':errorField(error,'responseStatus')==='BAD'?'BAD':'UNCLASSIFIED'};
+      this.diagnostic={...details,...(this.dispatchDiagnostic||{}),authMethod:this.authMethod,authCommandCount:this.authCommandCount};
       this.close();throw new MailError(details.error);
     }finally {clearTimeout(timer);lock?.release();}
   }
