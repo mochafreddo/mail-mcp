@@ -5,7 +5,7 @@ import os from 'node:os';import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-workflow.js';
 import { withStateStore } from '../src/typed/atomic-store.ts';
-import { SingleAccountMail } from '../src/mailbox-runtime.js';
+import { openInboxConnection } from '../src/inbox-connection.js';import { catchupRead } from '../src/catchup-read.js';
 import {createFixedBackendServer as createCatchupServer} from '../src/backend-server.js';
 import { withMailClient } from '../src/backend-client.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -75,8 +75,8 @@ test('MCP rejects latest-baseline and other account; same SDK transport drives p
 });
 test('Mailbox catchup page operations reuse one authentication and EXAMINE locks',async()=>{
  let connects=0;const c=new EventEmitter();Object.assign(c,{connect:async()=>connects++,close:()=>{},mailbox:{uidValidity:777n,uidNext:3,readOnly:true},getMailboxLock:async(_b,o)=>{assert.equal(o.readOnly,true);return {release(){}};},fetchAll:async()=>[]});
- const mail=new SingleAccountMail({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c});
- await mail.page({uidValidity:'777',afterUid:0,upperUid:2});await mail.page({uidValidity:'777',afterUid:2,upperUid:2});assert.equal(connects,1);mail.close();
+ const connection=openInboxConnection({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c}),mail=catchupRead(connection);
+ await mail.page({uidValidity:'777',afterUid:0,upperUid:2});await mail.page({uidValidity:'777',afterUid:2,upperUid:2});assert.equal(connects,1);connection.close();
 });
 test('acceptance checkpoint failure leaves uncertain send blocked; retry acknowledgement does not resend',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(1);const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});
@@ -107,9 +107,9 @@ test('2026-01-01 UTC midnight is inclusive and uses receipt time, never sender D
  Object.assign(c,{connect:async()=>{},close:()=>{},mailbox:{uidValidity:777n,uidNext:4,readOnly:true},getMailboxLock:async()=>({release(){}}),fetchAll:async(range,q)=>{
  if(!q.envelope){assert.equal(q.internalDate,true);return dates.map((internalDate,i)=>({uid:i+1,internalDate}));}
  headers.push(range);return [2,3].map(uid=>({uid,internalDate:dates[uid-1],envelope:{date:new Date('2000-01-01')},flags:new Set()}));}});
- const mail=new SingleAccountMail({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c});
- const result=await mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true});
- assert.deepEqual(headers,['2,3']);assert.deepEqual(result.messages.map(m=>m.uid),[2,3]);assert.equal(result.messages[0].receivedAt,'2026-01-01T00:00:00.000Z');mail.close();
+ const connection=openInboxConnection({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c});
+ const result=await catchupRead(connection).page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true});
+ assert.deepEqual(headers,['2,3']);assert.deepEqual(result.messages.map(m=>m.uid),[2,3]);assert.equal(result.messages[0].receivedAt,'2026-01-01T00:00:00.000Z');connection.close();
 });
 test('workflow persists fixed UTC boundary, skips older receipt before body and rejects alternative UID baseline',()=>fixture(async f=>{
  await assert.rejects(f.call({action:'init',uidValidity:'777',afterUid:8}));

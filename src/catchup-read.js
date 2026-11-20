@@ -1,2 +1,2 @@
 // Compatibility module; implementation is checked TypeScript.
-export * from './typed/session-mail.ts';
+export * from './typed/catchup-read.ts';

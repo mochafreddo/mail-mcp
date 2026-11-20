@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { ImapFlow } from 'imapflow';
-import { ReadOnlyMail } from '../src/mail.js';
-import { LocalMail } from '../src/local-mail.js';
+import { openInboxConnection } from '../src/inbox-connection.js';
+import { catchupRead } from '../src/catchup-read.js';
+import { recentRead } from '../src/recent-read.js';
 
 // Test-only loopback transport, synthetic credentials and synthetic mail.
 // The production config cannot select this server or disable TLS.
@@ -43,7 +44,7 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
             if (/BODY\.PEEK\[1\.MIME\]/i.test(command)) {socket.write(` BODY[1.MIME] {${mime.length}}\r\n`);socket.write(mime);}
             if (/BODY\.PEEK\[1\]/i.test(command)) {socket.write(` BODY[1]<0> {${body.length}}\r\n`);socket.write(body);}
             socket.write(')\r\n');
-          } else socket.write(`* 1 FETCH (UID 17 FLAGS () RFC822.SIZE ${raw.length} ENVELOPE ${envelope} BODYSTRUCTURE ${structure})\r\n`);
+          } else socket.write(`* 1 FETCH (UID 17 FLAGS () INTERNALDATE "01-Jan-2026 00:00:00 +0000" RFC822.SIZE ${raw.length} ENVELOPE ${envelope} BODYSTRUCTURE ${structure})\r\n`);
         } else {
           if (/^(SELECT|STORE|UID STORE|APPEND|EXPUNGE|CLOSE|DELETE|CREATE|RENAME|COPY|UID COPY|MOVE|UID MOVE|SUBSCRIBE|UNSUBSCRIBE)\b/i.test(command)) flags.add('WRITE_ATTEMPT');
           socket.write(`${tag} BAD command outside fixture allowlist\r\n`); continue;
@@ -53,27 +54,27 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
     });
   });
   await new Promise((resolve,reject) => { fake.once('error',reject); fake.listen(0,'127.0.0.1',resolve); });
-  const mail = new ReadOnlyMail({
-    config: () => ({ host:'imap.example.invalid',user:'primary',pass:'synthetic',allowedMailboxes:['INBOX'] }),
+  const connection = openInboxConnection({
+    config: () => ({ host:'imap.example.invalid',user:'primary',pass:'synthetic'}),
     clientFactory: options => new ImapFlow({ ...options, host:'127.0.0.1',port:fake.address().port,secure:false,doSTARTTLS:false })
   });
   try {
-    const listed = await mail.list({}); assert.equal(listed.messages[0].read,false);
-    const searched = await mail.search({filters:{unread:true}}); assert.equal(searched.messages[0].uid,17);
-    const fetched = await mail.fetch({uid:17,uidValidity:'777'}); assert.match(fetched.text,/Wire fixture body/); assert.equal(fetched.read,false);
-    assert.equal((await mail.list({})).messages[0].read,false);
-    assert.equal(commands.filter(c=>/^EXAMINE /i.test(c)).length,4);
-    assert.ok(commands.some(c=>/^UID FETCH 17 .*BODY\.PEEK\[\]<0\.2097153>/i.test(c)),JSON.stringify(commands));
+    const catchup = catchupRead(connection), recent = recentRead(connection);
+    const paged = await catchup.page({uidValidity:'777',afterUid:16,upperUid:17}); assert.equal(paged.messages[0].uid,17); assert.equal(paged.messages[0].read,false);
+    const fetched = await catchup.windowBody({uid:17,uidValidity:'777',window:paged.window}); assert.match(fetched.text,/Wire fixture body/); assert.equal(fetched.read,false); assert.equal(fetched.readStatePreserved,true);
     const start=commands.length;
-    const local=new LocalMail({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic',allowedMailboxes:['INBOX']}),clientFactory:options=>new ImapFlow({...options,host:'127.0.0.1',port:fake.address().port,secure:false,doSTARTTLS:false})});
-    const checked=await local.check();assert.equal(checked.status,'LOCAL_MAIL_READONLY_OK');assert.equal(checked.readStatePreserved,true);
-    const localCommands=commands.slice(start);
-    assert.ok(localCommands.some(c=>/^FETCH 1:1 /i.test(c)),JSON.stringify(localCommands));
-    assert.ok(localCommands.some(c=>/BODY\.PEEK\[1\]/i.test(c)),JSON.stringify(localCommands));
-    assert.equal(localCommands.some(c=>/BODY\.PEEK\[\]|BODY\.PEEK\[2|SEARCH ALL/i.test(c)),false);
+    const latest = await recent.latest(3); assert.equal(latest.messages[0].read,false);
+    const body = await recent.recentBody({uid:17,uidValidity:'777'}); assert.equal(body.readStatePreserved,true);
+    const recentCommands=commands.slice(start);
+    assert.ok(recentCommands.some(c=>/^FETCH 1:1 /i.test(c)),JSON.stringify(recentCommands));
+    assert.ok(commands.some(c=>/BODY\.PEEK\[1\]/i.test(c)),JSON.stringify(commands));
+    assert.equal(commands.some(c=>/BODY\.PEEK\[\]|BODY\.PEEK\[2|SEARCH ALL/i.test(c)),false);
+    assert.equal(commands.filter(c=>/^LOGIN /i.test(c)).length,1);
+    assert.ok(commands.some(c=>/^EXAMINE /i.test(c)),JSON.stringify(commands));
     assert.equal(flags.size,0);
     for (const command of commands) assert.match(command,/^(CAPABILITY|LOGIN|LIST|LSUB|EXAMINE|UID SEARCH|UID FETCH|FETCH)\b/i);
   } finally {
+    connection.close();
     for (const socket of sockets) socket.destroy();
     await new Promise(resolve=>fake.close(resolve));
   }

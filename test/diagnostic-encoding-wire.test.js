@@ -1,9 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import net from 'node:net';
-import {ImapFlow} from 'imapflow';import {SingleSessionMail} from '../src/session-mail.js';
+import {ImapFlow} from 'imapflow';import {openInboxConnection} from '../src/inbox-connection.js';import {recentRead} from '../src/recent-read.js';
 // Synthetic credentials only. Decoded payloads stay in this local fixture's memory.
 for(const [method,replyCode,expectedClass] of [['PLAIN','[AUTHORIZATIONFAILED] ','ALLOWLISTED'],['SASL_LOGIN','[AUTHORIZATIONFAILED] ','ALLOWLISTED'],['IMAP_LOGIN','[AUTHORIZATIONFAILED] ','ALLOWLISTED'],['PLAIN','','ABSENT'],['PLAIN','[SYNTHETICUNKNOWN] ','OUTSIDE_ALLOWLIST']])test(`wire ${method}/${expectedClass} preserves synthetic UTF-8/special characters and exposes only fixed failure enums`,async()=>{
  const user='synthetic@example.invalid',password=method==='IMAP_LOGIN'?' synthetic "quote" \\ $&+%=! ':' 앞뒤 공백 "quote" \\ $&+%= é 비밀 synthetic ';
- let connections=0,auth=0,reservations=0,matched=false,phase='',tag='';const sockets=new Set();
+ let connections=0,auth=0,matched=false,phase='',tag='';const sockets=new Set();
  const capability='IMAP4rev1'+(method==='PLAIN'?' AUTH=PLAIN':method==='SASL_LOGIN'?' AUTH=LOGIN':'');
  const server=net.createServer(socket=>{
   connections++;sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.write(`* OK [CAPABILITY ${capability}] synthetic\r\n`);let buffer='';
@@ -25,13 +25,13 @@ for(const [method,replyCode,expectedClass] of [['PLAIN','[AUTHORIZATIONFAILED] '
   });
  });
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
- const mail=new SingleSessionMail({account:user,config:()=>({host:'example.invalid',user,pass:password,allowedMailboxes:['INBOX']}),reserveAttempt:async()=>{reservations++;},clientFactory:o=>{
+ const connection=openInboxConnection({config:()=>({host:'example.invalid',user,pass:password}),clientFactory:o=>{
   assert.equal(o.logger,false);assert.equal(o.logRaw,false);return new ImapFlow({...o,host:'127.0.0.1',port:server.address().port,secure:false,doSTARTTLS:false});
- }});
+ }}),mail=recentRead(connection);
  try{
   await assert.rejects(mail.latest(1),{code:'AUTH_FAILED'});await assert.rejects(mail.latest(1),{code:'AUTH_FAILED'});
-  assert.equal(matched,true);assert.equal(auth,1);assert.equal(connections,1);assert.equal(reservations,1);
-  assert.equal(mail.authMethod,method);assert.equal(mail.authCommandCount,1);assert.equal(mail.diagnostic.responseCodeClass,expectedClass);assert.equal(mail.diagnostic.taggedStatus,'NO');
-  assert.doesNotMatch(JSON.stringify(mail.diagnostic),/synthetic|앞뒤|quote|private|password|username|@/);
- }finally{mail.close();for(const s of sockets)s.destroy();await new Promise(resolve=>server.close(resolve));}
+  assert.equal(matched,true);assert.equal(auth,1);assert.equal(connections,1);
+  const d=connection.diagnostics();assert.equal(d.attempts,1);assert.equal(d.authMethod,method);assert.equal(d.authCommandCount,1);assert.equal(d.failure.responseCodeClass,expectedClass);assert.equal(d.failure.taggedStatus,'NO');
+  assert.doesNotMatch(JSON.stringify(d),/synthetic|앞뒤|quote|private|password|username|@/);
+ }finally{connection.close();for(const s of sockets)s.destroy();await new Promise(resolve=>server.close(resolve));}
 });

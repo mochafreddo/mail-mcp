@@ -3,7 +3,8 @@ import { mkdtemp,mkdir,copyFile,readFile,writeFile,rm } from 'node:fs/promises';
 import path from 'node:path';import os from 'node:os';import { createHash } from 'node:crypto';import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildBackend,buildWorkflow,fingerprints,WORKFLOW_FILES } from '../scripts/split-build.mjs';
-import { createFixedBackendServer } from '../src/backend-server.js';import { FixedBackendMail } from '../src/backend-mail.js';
+import { EventEmitter } from 'node:events';
+import { createFixedBackendServer } from '../src/backend-server.js';import { catchupRead } from '../src/catchup-read.js';import { openInboxConnection } from '../src/inbox-connection.js';
 const account='primary',window={uidValidity:'777',afterUid:0,upperUid:1};
 const secret='synthetic-canary-DO-NOT-RETURN';
 const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',size:4,read:false,receivedAt:'2026-10-14T00:00:00.000Z'};
@@ -37,8 +38,10 @@ test('fixed backend validates bounded output and never forwards unknown secret f
  await connected({windowBody:async()=>({...valid,readStatePreserved:false})},async c=>{const r=await c.callTool({name:'mail_fetch',arguments:{account,uid:1,uidValidity:'777',window}});assert.equal(r.isError,true);});
 });
 test('backend checks actual receipt timestamp before requesting an out-of-boundary body',async()=>{
- const fake={session:async(_m,f)=>f({mailbox:{uidValidity:777n},fetchOne:async()=>({uid:1,internalDate:new Date('2025-12-31T23:59:59.999Z')})}),textOnly:()=>assert.fail('no body')};
- await assert.rejects(FixedBackendMail.prototype.windowBody.call(fake,{uid:1,uidValidity:'777',window}),{code:'OUTSIDE_START_BOUNDARY'});
+ const client=Object.assign(new EventEmitter(),{mailbox:{uidValidity:777n,readOnly:true},connect:async()=>{},close:()=>{},getMailboxLock:async()=>({release:()=>{}}),
+  fetchOne:async(_uid,q)=>q.bodyStructure?assert.fail('no body'):{uid:1,internalDate:new Date('2025-12-31T23:59:59.999Z')},download:()=>assert.fail('no body')});
+ const connection=openInboxConnection({config:()=>({host:'imap.example.invalid',user:account,pass:'synthetic'}),clientFactory:()=>client});
+ try{await assert.rejects(catchupRead(connection).windowBody({uid:1,uidValidity:'777',window}),{code:'OUTSIDE_START_BOUNDARY'});}finally{connection.close();}
 });
 test('fixed backend permits bounded metadata, structured search and inline PEEK results only',async()=>{
  const text=body();delete text.receivedAt;

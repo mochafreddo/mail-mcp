@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 export const SPLIT_VERSION='0.6.0';
-export const BACKEND_FILES=['backend-index.js','backend-server.js','backend-mail.js','backend-protocol.js','mail-protocol.js','mailbox-runtime.js','catchup-mail.js','local-mail.js','mail.js','session-mail.js','diagnostic-status.js','accounts.js'];
+export const BACKEND_FILES=['backend-index.js','backend-server.js','backend-protocol.js','mail-protocol.js','inbox-connection.js','catchup-read.js','mail.js','diagnostic-status.js','accounts.js'];
 BACKEND_FILES.push(...BACKEND_FILES.filter(n=>!n.endsWith('index.js')).map(n=>'typed/'+n.replace(/\.js$/,'.ts')),'typed/external-errors.ts','typed/mailparser.d.ts','typed/runtime-config.ts','typed/state-contract.ts');
 export const WORKFLOW_FILES=['backend-client.js','backend-request.js','workflow-command.js','backend-protocol.js','mail-protocol.js','mailbox-workflow.js','typed/mailbox-workflow.ts','typed/atomic-store.ts'];
 WORKFLOW_FILES.push('typed/backend-client.ts','typed/backend-protocol.ts','typed/mail-protocol.ts','typed/external-errors.ts','typed/runtime-config.ts','typed/state-contract.ts');
