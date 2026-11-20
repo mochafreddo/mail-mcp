@@ -36,7 +36,7 @@ export function readConfig(env:NodeJS.ProcessEnv = process.env):MailConfig {
 }
 
 export function imapOptions(config:MailConfig):ImapFlowOptions {
-  return { host: config.host, port: 993, secure: true, auth: { user: config.user, pass: config.pass },
+  return { host: config.host, port: 993, secure: true, auth: { user: config.user, pass: config.pass, ...(config.host.toLowerCase()==='ezmail.bizmeka.com'?{loginMethod:'LOGIN' as const}:{}) },
     tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }, logger: false, logRaw: false,
     disableAutoIdle: true, disableCompression: true, connectionTimeout: 10000, greetingTimeout: 10000,
     socketTimeout: 15000 };
