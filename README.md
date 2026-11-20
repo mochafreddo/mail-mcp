@@ -55,18 +55,79 @@ Each step is its own state; report which one was reached. Pushing source is not 
 3. Installed: copy the backend stage to `installRoot` and the workflow stage to its own new directory, then run `<installRoot>/MailMcpBridge --verify-installed`, which must print `RELEASE_INTEGRITY_OK`.
 4. Keychain authorized: a rebuilt helper does not inherit Keychain permission. Run `<installRoot>/MailMcpBridge --user-authorize` in a terminal and approve the existing item in the macOS dialog yourself, then confirm noninteractive access with `--keychain-check`, which must report `KEYCHAIN_READ_STAGE_OK` and exit 0.
 5. Activated: stop the previous version so the two never run concurrently, then point the parent agent at the new version. The monitor command is `MAIL_MCP_CONFIG=<this version's config> <workflow dir>/node <workflow dir>/src/workflow-command.js` with one JSON request on stdin (`status`, `next`, `reserve`, `accepted`, `not-sent`, `skip`); on-demand reads use the MCP server `<installRoot>/MailMcpBridge <accountId>`, which exposes `mail_list`, `mail_search` and `mail_fetch`.
-6. Verified live: run `{"action":"status"}`, then one `next` tick, and confirm the cursor and delivery bookkeeping advance as expected.
+6. Verified live: for a version-1 conversion, follow the post-activation smoke check below. For a version-2 upgrade, run `{"action":"status"}`, then one `next` tick, and confirm the cursor and delivery bookkeeping advance as expected.
 
-Rolling back is activating the previous workflow directory together with the previous version's config file, which names the previous `installRoot`. The state at `statePath` stays as it is, so the previous version resumes from the latest cursor and delivery history. A rebuilt previous version needs its own Keychain authorization.
+To roll back to a previous version-2 release, activate its workflow directory and config file, which names its `installRoot`. The previous release resumes from the latest cursor and delivery history at `statePath`. A rebuilt previous release needs its own Keychain authorization. For a return to version 1, follow the hash check below.
 
 ## One-time conversion from the version-1 monitor
 
-The deployed version-1 monitor is retired by converting its state once, by hand (`docs/adr/0001-retire-v1-monitor-into-v2-state.md`). `state:transfer` handles version 2 only and must not be pointed at version-1 state. Do steps 1 to 3 before the checklist's Built step, and steps 4 and 5 after Keychain authorized and before Activated.
+The deployed version-1 monitor is retired by converting its state once, by hand ([ADR 0001](docs/adr/0001-retire-v1-monitor-into-v2-state.md)). Use a version-2 installation built with the [fix for messages without a text body](https://github.com/mochafreddo/mail-mcp/issues/4) and update the parent agent to the version-2 workflow protocol before converting or activating. Get separate approval for the live conversion and activation. The `state:transfer` utility accepts only version-2 state.
 
-1. Stop the version-1 monitor. Convert only when its state has `version` 1, `phase` `READY`, and empty `pending` and `accepted`; otherwise finish or reconcile the outstanding deliveries in version 1 first.
-2. Keep a private, owner-only copy of the version-1 state and record its SHA-256 and `baselineUid` in the operator log.
-3. In the new config, set `accountId` to the version-1 `account` string exactly, `expectedUidValidity` to its `uidValidity`, `statePolicy` to `resume-only`, `statePath` to a new path, and `startBoundary` to midnight in Asia/Seoul of the Asia/Seoul calendar date of `baselineUTC` (`date`, `timeZone: "Asia/Seoul"`, and the matching UTC instant).
-4. Write the version-2 state at `statePath` with mode 0600, copying `uidValidity` (as a decimal string), `afterUid` and `upperUid` from the version-1 fields of the same names: `{"version":2,"account":"<accountId>","mailbox":"INBOX","startBoundary":<same as config>,"cursor":{"uidValidity":"<uidValidity>","afterUid":<afterUid>,"upperUid":<upperUid>},"pending":null,"delivered":[],"accepted":[]}`.
-5. Check it with `{"action":"status"}` through the new monitor command; it must report `READY` with the copied cursor. `init` is rejected under `resume-only`; never switch to `initialize-empty` for this.
+### Behavior changes
 
-After conversion the monitor notifies mail above the UID baseline that was received on or after the receipt boundary. Mail received before the boundary and later moved into INBOX, which version 1 may have notified, is not notified. Returning to version 1 is possible only while the version-2 state still equals the conversion output; once it advances, fix problems forward.
+- The version-1 monitor followed UIDs only. Its on-demand adapter read the latest five messages regardless of receipt date. Version 2 applies the receipt boundary to both the monitor and on-demand listing, search and fetch, in addition to the applicable UID cursor or window. For this conversion the boundary is Asia/Seoul midnight on the local baseline date. Mail received before that instant stays outside the boundary even if it is later moved into INBOX and given a higher UID.
+- Version 1 used `mailparser` and returned up to 8,000 characters of text without an attachment list. Version 2 returns up to 10,000 characters, includes attachment metadata, and converts HTML to plain text with `html-to-text`. If there is no usable text part, `MESSAGE_READY` can carry `text: null` and `bodyUnavailable: "NO_TEXT_BODY"` with the available metadata.
+- Version 2 returns `MESSAGE_READY` with a `deliveryId` computed as the SHA-256 of the JSON array `[account, uidValidity, uid]`, where `uidValidity` is a decimal string. The parent reserves that ID before sending, then calls `accepted` with the same ID and the actual `acceptanceRef`.
+- The duplicate key hashes the Message-ID, message date, size and sender together when there is a valid Message-ID. The converted state starts with an empty `delivered` history. If a matching message first recorded by version 1 returns under a new UID and is within the receipt boundary, version 2 can offer it for notification again.
+
+### Prepare and verify the converted state
+
+Do steps 1 to 3 before the checklist's Built step, then do steps 4 and 5 after Keychain authorization and before activation.
+
+1. Stop the version-1 monitor and wait for in-flight work to finish. Convert only when its state has `version` 1, `phase` `READY`, and empty `pending` and `accepted`. If it has outstanding deliveries, finish or reconcile them in version 1, then stop it again.
+2. Take a private, owner-only snapshot of the stopped version-1 state. Record the snapshot's SHA-256 and `baselineUid` in the private operator log.
+3. Set `accountId` to the snapshot's exact `account` string, `expectedUidValidity` to its `uidValidity` as a decimal string, `statePolicy` to `resume-only`, and `statePath` to a new path. Set `startBoundary.date` to the Asia/Seoul calendar date of `baselineUTC`, `timeZone` to `Asia/Seoul`, and `utc` to the exact UTC instant of that local midnight in ISO format with `.000Z`. The build and runtime validate that the configured instant is exactly local midnight.
+4. Write the version-2 state at `statePath` with mode 0600. Copy `uidValidity` as a decimal string and `afterUid` and `upperUid` exactly from the snapshot.
+
+   ```text
+   {"version":2,"account":"<accountId>","mailbox":"INBOX","startBoundary":<same as config>,"cursor":{"uidValidity":"<uidValidity>","afterUid":<afterUid>,"upperUid":<upperUid>},"pending":null,"delivered":[],"accepted":[]}
+   ```
+
+   Keep `resume-only`. Do not run `init`, switch to `initialize-empty`, or reset the copied cursor from live `UIDNEXT`.
+
+5. Run this read-only check on the operator's Mac as the user that runs the monitor. It checks that the version-2 config's `statePath` names a regular file owned by that user with mode 0600, then compares its contents with the private snapshot and config. Stop if the block fails. If it passes, immediately record the printed SHA-256 in the private operator log. Then run `{"action":"status"}` through the new monitor command to validate the runtime configuration and state. It must report `READY` with the copied cursor.
+
+   ```sh
+   v1_snapshot=/absolute/path/to/v1-snapshot.json
+   v2_config=/absolute/path/to/v2-config.json
+   state_path=$(jq -r '.statePath | strings | select(startswith("/"))' "$v2_config") &&
+     [ -f "$state_path" ] && [ ! -L "$state_path" ] &&
+     [ "$(stat -f '%u:%Lp' "$state_path")" = "$(id -u):600" ] &&
+     TZ=Asia/Seoul jq -en \
+       --slurpfile legacy "$v1_snapshot" --slurpfile config "$v2_config" \
+       --slurpfile converted "$state_path" '
+       def empty_collection: . == [] or . == {};
+       ($legacy | length == 1) and ($config | length == 1) and
+       ($converted | length == 1) and
+       ($legacy[0] as $v1 | $config[0] as $cfg | $converted[0] as $v2 |
+         ($v1.uidValidity | tostring) as $uidValidity |
+         $v1.version == 1 and $v1.phase == "READY" and
+         ($v1.pending | empty_collection) and ($v1.accepted | empty_collection) and
+         $cfg.statePolicy == "resume-only" and
+         $cfg.startBoundary.timeZone == "Asia/Seoul" and
+         $cfg.startBoundary.date == ($v1.baselineUTC |
+           sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | strflocaltime("%Y-%m-%d")) and
+         $v2.version == 2 and $v2.mailbox == "INBOX" and
+         $v2.startBoundary == $cfg.startBoundary and
+         ($v1.account | type == "string" and length > 0) and
+         $v1.account == $cfg.accountId and $v1.account == $v2.account and
+         ($uidValidity | test("^[1-9][0-9]{0,19}$")) and
+         $cfg.expectedUidValidity == $uidValidity and
+         ($v1.afterUid | type == "number") and ($v1.upperUid | type == "number") and
+         $v2.cursor == {uidValidity: $uidValidity, afterUid: $v1.afterUid, upperUid: $v1.upperUid} and
+         ($v2 | has("pending")) and $v2.pending == null and
+         $v2.delivered == [] and $v2.accepted == [])
+     ' && shasum -a 256 "$state_path"
+   ```
+
+### Smoke check after activation
+
+Keep routine monitor work paused. Immediately after activation, call `status` and require `READY`. Compare `status.cursor` to the snapshot field by field. The `uidValidity` in the response is a decimal string, and `afterUid` and `upperUid` must match the snapshot's numbers exactly. If any field differs, stop before calling `next`.
+
+Call `next` until it returns `CAUGHT_UP` or `MESSAGE_READY` with `body.uid` greater than the snapshot's `afterUid`. Call again on `CONTINUE_REQUIRED`. This is a smoke check of the copied cursor and workflow response. The check can change the version-2 state, so keep the original conversion hash. A `MESSAGE_READY` delivery is available for the parent to handle when routine work resumes.
+
+If `next` repeatedly returns `NOT_FOUND` or `OUTSIDE_START_BOUNDARY`, call `status`. Confirm that `pending.phase` is `ready` and that the delivery should be skipped, then explicitly submit `{"action":"skip","deliveryId":"<pending.deliveryId>"}` with the ID from that response. Expect `SKIPPED` and resume `next`. An uncertain delivery requires reconciliation before it can proceed.
+
+### Returning to version 1
+
+Stop the version-2 monitor and the parent agent, and wait for all in-flight work to finish. Compute the SHA-256 of the file at the version-2 config's `statePath` and compare it to the conversion hash in the operator log. Return to version 1 only if the hashes match. If the hash changed, fix forward using the current version-2 state, even if no send is known to have occurred.

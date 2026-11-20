@@ -5,5 +5,5 @@ The deployed monitor lives outside this repository and keeps its own version-1 s
 ## Consequences
 
 - No general v1→v2 migration tool is built. The conversion is allowed only while the version-1 state is `READY` with no pending or accepted entries; it copies the cursor, sets the receipt boundary to local midnight of the baseline date, and is checked with the monitor's `status`. The existing `state:transfer` utility handles version 2 only and is not used for it.
-- After conversion the monitor applies the receipt boundary as well as the UID baseline, so mail moved into INBOX that was received before the boundary is no longer notified.
-- Returning to version 1 is possible only while the version-2 state still equals the conversion output; once it advances, problems are fixed forward.
+- After conversion the monitor applies the receipt boundary as well as the UID baseline. On-demand listing, search and fetch apply the same receipt boundary within their UID windows. Mail received before the boundary remains ineligible for notification and on-demand reads even if it is later moved into INBOX.
+- Returning to version 1 is possible only while the version-2 state still equals the conversion output. Any change to that state requires fixing forward.
