@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    # The suite compiles the native helper with /usr/bin/swiftc.
+    name: test (macOS for the swiftc native helper build)
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
