@@ -20,7 +20,7 @@ INBOX access uses EXAMINE/readOnly, inline text uses PEEK, and Seen preservation
 
 ## Frozen backend and separate workflow
 
-`pnpm run build:backend` and `pnpm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels.
+`pnpm run build:backend` and `pnpm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels. Release artifacts are built on the operator's Mac from a clean checkout of a commit that passed CI, never in CI, because the backend build compiles the real configuration into the helper.
 
 The backend build embeds the validated nonsecret configuration in the manifest-protected payload and compiles the helper's account, Keychain identifiers and install root. Configuration is never substituted into shell commands. The helper verifies the runtime, dependencies, code and configuration before any Keychain access; modified, missing, extra or symlinked payload files are rejected. Stage binaries reject credential operations. A real configuration rebuild changes the binary identity and needs its own deployment/security approval.
 
@@ -45,3 +45,28 @@ Migration tests cover ready/uncertain state, acceptance/dedup preservation, malf
 Delivery bookkeeping is next → reserve → actual parent send → accepted with a real acceptance reference. A timeout or uncertain send must not trigger automatic resend; not-sent requires actual never-invoked or definitive-rejection evidence. CLI next can return a body: consume it transiently and do not log raw mail. The workflow stores IDs/checkpoints, not message content.
 
 Installation, real configuration, state transfer, credential storage/trust, tunnel access, automatic startup and cloud scheduling are separate decisions. A repo-local MCP is not automatically connected to a cloud assistant. Verify real body/Seen behavior and actual parent send/ack before claiming the connection complete. For rollback after processing has begun, reconcile the latest pending/accepted/checkpoint state first; switching blindly back to an old state can duplicate notifications.
+
+## Operator checklist: install, activate, roll back
+
+Each step is its own state; report which one was reached. Pushing source is not a deployment.
+
+1. Configured: write a new reviewed config for this version before building, because the build embeds it and compiles `installRoot` and `accountId` into the helper. Give it a new, versioned `installRoot` with no symlinked path component; never reuse or overwrite the active one. Keep `statePath` the same as the previous version-2 release so the latest state carries over. For the first install after the version-1 monitor, set `statePath` and the other fields by conversion step 3 below instead.
+2. Built: on the operator's Mac (see "Frozen backend and separate workflow"), run `mise install`, `pnpm install --frozen-lockfile`, then `MAIL_MCP_BUILD_CONFIG=<this version's config> pnpm run build:backend` and `pnpm run build:workflow`. Record the commit SHA with the printed `manifestSha256`, `helperSha256` and workflow `treeSha256` in the private operator log.
+3. Installed: copy the backend stage to `installRoot` and the workflow stage to its own new directory, then run `<installRoot>/MailMcpBridge --verify-installed`, which must print `RELEASE_INTEGRITY_OK`.
+4. Keychain authorized: a rebuilt helper does not inherit Keychain permission. Run `<installRoot>/MailMcpBridge --user-authorize` in a terminal and approve the existing item in the macOS dialog yourself, then confirm noninteractive access with `--keychain-check`, which must report `KEYCHAIN_READ_STAGE_OK` and exit 0.
+5. Activated: stop the previous version so the two never run concurrently, then point the parent agent at the new version. The monitor command is `MAIL_MCP_CONFIG=<this version's config> <workflow dir>/node <workflow dir>/src/workflow-command.js` with one JSON request on stdin (`status`, `next`, `reserve`, `accepted`, `not-sent`, `skip`); on-demand reads use the MCP server `<installRoot>/MailMcpBridge <accountId>`, which exposes `mail_list`, `mail_search` and `mail_fetch`.
+6. Verified live: run `{"action":"status"}`, then one `next` tick, and confirm the cursor and delivery bookkeeping advance as expected.
+
+Rolling back is activating the previous workflow directory together with the previous version's config file, which names the previous `installRoot`. The state at `statePath` stays as it is, so the previous version resumes from the latest cursor and delivery history. A rebuilt previous version needs its own Keychain authorization.
+
+## One-time conversion from the version-1 monitor
+
+The deployed version-1 monitor is retired by converting its state once, by hand (`docs/adr/0001-retire-v1-monitor-into-v2-state.md`). `state:transfer` handles version 2 only and must not be pointed at version-1 state. Do steps 1 to 3 before the checklist's Built step, and steps 4 and 5 after Keychain authorized and before Activated.
+
+1. Stop the version-1 monitor. Convert only when its state has `version` 1, `phase` `READY`, and empty `pending` and `accepted`; otherwise finish or reconcile the outstanding deliveries in version 1 first.
+2. Keep a private, owner-only copy of the version-1 state and record its SHA-256 and `baselineUid` in the operator log.
+3. In the new config, set `accountId` to the version-1 `account` string exactly, `expectedUidValidity` to its `uidValidity`, `statePolicy` to `resume-only`, `statePath` to a new path, and `startBoundary` to midnight in Asia/Seoul of the Asia/Seoul calendar date of `baselineUTC` (`date`, `timeZone: "Asia/Seoul"`, and the matching UTC instant).
+4. Write the version-2 state at `statePath` with mode 0600, copying `uidValidity` (as a decimal string), `afterUid` and `upperUid` from the version-1 fields of the same names: `{"version":2,"account":"<accountId>","mailbox":"INBOX","startBoundary":<same as config>,"cursor":{"uidValidity":"<uidValidity>","afterUid":<afterUid>,"upperUid":<upperUid>},"pending":null,"delivered":[],"accepted":[]}`.
+5. Check it with `{"action":"status"}` through the new monitor command; it must report `READY` with the copied cursor. `init` is rejected under `resume-only`; never switch to `initialize-empty` for this.
+
+After conversion the monitor notifies mail above the UID baseline that was received on or after the receipt boundary. Mail received before the boundary and later moved into INBOX, which version 1 may have notified, is not notified. Returning to version 1 is possible only while the version-2 state still equals the conversion output; once it advances, fix problems forward.
