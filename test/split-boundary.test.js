@@ -91,3 +91,7 @@ test('build closure rejects a dynamic relative import outside the declared workf
  await assert.rejects(buildWorkflow(project,tmp+'/rejected',{sourceProject:source}),{message:'SOURCE_CLOSURE_REJECTED'});
  }finally{await rm(tmp,{recursive:true,force:true});}
 });
+test('pnpm-lock.yaml stays a single YAML document so the GitHub dependency graph reads it',async()=>{
+ const separators=(await readFile('pnpm-lock.yaml','utf8')).split('\n').filter(l=>/^---\s*$/.test(l)).length;
+ assert.equal(separators,0,'pnpm-lock.yaml has a YAML document separator. pnpm 12 writes a second document when a project pins a pnpm version, and the GitHub dependency graph then stops reading the lockfile, so Dependabot alerts silently close. Keep the pnpm pin in mise.toml, which leaves the lockfile a single document.');
+});
