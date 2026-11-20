@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { ImapFlow } from 'imapflow';
 import { openInboxConnection } from '../src/inbox-connection.js';
-import { catchupRead } from '../src/catchup-read.js';
+import { catchupRead, TEXT_BODY_BYTES } from '../src/catchup-read.js';
 import { recentRead } from '../src/recent-read.js';
 
 // Test-only loopback transport, synthetic credentials and synthetic mail.
@@ -12,9 +12,9 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
   const commands = [];
   const sockets = new Set();
   const flags = new Set();
-  const raw = Buffer.from('From: sender@example.invalid\r\nSubject: Wire Test\r\nContent-Type: text/plain\r\n\r\nWire fixture body.\r\n');
+  // Return an oversized literal even when the client requests a partial FETCH.
+  const body = Buffer.from('Wire fixture body.\r\n'+'x'.repeat(TEXT_BODY_BYTES));
   const envelope = '(NIL "Wire Test" ((NIL NIL "sender" "example.invalid")) NIL NIL NIL NIL NIL NIL "<wire@example.invalid>")';
-  const body=Buffer.from('Wire fixture body.\r\n');
   const mime=Buffer.from('Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n');
   const structure=`(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" ${body.length} 1 NIL ("INLINE" NIL) NIL NIL) ("APPLICATION" "PDF" ("NAME" "private.pdf") NIL NIL "BASE64" 100 NIL ("ATTACHMENT" ("FILENAME" "private.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "mock") NIL NIL NIL)`;
   const fake = net.createServer(socket => {
@@ -37,14 +37,12 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
           socket.write(`${tag} OK [READ-ONLY] examined\r\n`); continue;
         } else if (/^UID SEARCH /i.test(command)) socket.write('* SEARCH 17\r\n');
         else if (/^(UID )?FETCH /i.test(command)) {
-          if (/BODY\.PEEK\[\]/i.test(command)) {
-            socket.write(`* 1 FETCH (UID 17 BODY[]<0> {${raw.length}}\r\n`); socket.write(raw); socket.write(')\r\n');
-          } else if (/BODY\.PEEK\[1/i.test(command)) {
-            socket.write(`* 1 FETCH (UID 17 RFC822.SIZE ${raw.length}`);
+          if (/BODY\.PEEK\[1/i.test(command)) {
+            socket.write(`* 1 FETCH (UID 17 RFC822.SIZE ${body.length}`);
             if (/BODY\.PEEK\[1\.MIME\]/i.test(command)) {socket.write(` BODY[1.MIME] {${mime.length}}\r\n`);socket.write(mime);}
             if (/BODY\.PEEK\[1\]/i.test(command)) {socket.write(` BODY[1]<0> {${body.length}}\r\n`);socket.write(body);}
             socket.write(')\r\n');
-          } else socket.write(`* 1 FETCH (UID 17 FLAGS () INTERNALDATE "01-Jan-2026 00:00:00 +0000" RFC822.SIZE ${raw.length} ENVELOPE ${envelope} BODYSTRUCTURE ${structure})\r\n`);
+          } else socket.write(`* 1 FETCH (UID 17 FLAGS () INTERNALDATE "01-Jan-2026 00:00:00 +0000" RFC822.SIZE ${body.length} ENVELOPE ${envelope} BODYSTRUCTURE ${structure})\r\n`);
         } else {
           if (/^(SELECT|STORE|UID STORE|APPEND|EXPUNGE|CLOSE|DELETE|CREATE|RENAME|COPY|UID COPY|MOVE|UID MOVE|SUBSCRIBE|UNSUBSCRIBE)\b/i.test(command)) flags.add('WRITE_ATTEMPT');
           socket.write(`${tag} BAD command outside fixture allowlist\r\n`); continue;
@@ -62,6 +60,7 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
     const catchup = catchupRead(connection), recent = recentRead(connection);
     const paged = await catchup.page({uidValidity:'777',afterUid:16,upperUid:17}); assert.equal(paged.messages[0].uid,17); assert.equal(paged.messages[0].read,false);
     const fetched = await catchup.windowBody({uid:17,uidValidity:'777',window:paged.window}); assert.match(fetched.text,/Wire fixture body/); assert.equal(fetched.read,false); assert.equal(fetched.readStatePreserved,true);
+    assert.equal(fetched.bodyBytes,65536);assert.equal(fetched.text.length,10000);assert.equal(fetched.bodyMayBeTruncated,true);
     const start=commands.length;
     const latest = await recent.latest(3); assert.equal(latest.messages[0].read,false);
     const body = await recent.recentBody({uid:17,uidValidity:'777'}); assert.equal(body.readStatePreserved,true);

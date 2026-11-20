@@ -15,5 +15,14 @@ const message=z.object({uid:z.number().int().positive(),messageId:z.string().max
 const base={configDigest:z.literal(CONFIG_DIGEST),account,mailbox:z.literal('INBOX'),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity)};
 const page=z.object({...base,messages:z.array(message).max(200),window,nextCursor:boundCursor,hasMore:z.boolean()}).strict();
 const inspect=z.object({...base,uidNext:z.number().int().min(1).max(4294967296),startBoundary:z.object({date:z.literal(START_BOUNDARY.date),timeZone:z.literal(START_BOUNDARY.timeZone),utc:z.literal(START_BOUNDARY.utc)}).strict()}).strict();
-const body=z.object({...base,uid:z.number().int().positive(),messageId:z.string().max(512).nullable(),subject:z.string().max(1024),from:z.array(address).max(20),to:z.array(address).max(20),date:z.string().nullable(),size:z.number().nonnegative(),read:z.boolean(),text:z.string().max(10000),bodyBytes:z.number().int().min(0).max(65536),bodyMayBeTruncated:z.boolean(),attachments:z.array(z.object({filename:z.string().max(512),contentType:z.string().max(128),size:z.number().nonnegative()}).strict()).max(50),readStatePreserved:z.literal(true),contentTrust:z.string().max(256)}).strict();
+const bodyBase=message.omit({receivedAt:true}).extend({
+ ...base,
+ attachments:z.array(z.object({filename:z.string().max(512),contentType:z.string().max(128),size:z.number().nonnegative()}).strict()).max(50),
+ readStatePreserved:z.literal(true),
+ contentTrust:z.string().max(256)
+});
+const body=z.union([
+ bodyBase.extend({text:z.string().max(10000),bodyBytes:z.number().int().min(0).max(65536),bodyMayBeTruncated:z.boolean()}),
+ bodyBase.extend({text:z.null(),bodyUnavailable:z.literal('NO_TEXT_BODY'),bodyBytes:z.literal(0),bodyMayBeTruncated:z.literal(false)})
+]);
 export const backendOutputs={list:z.union([inspect,page]),search:page,fetch:body};

@@ -36,7 +36,11 @@ export function recentRead(connection:Pick<InboxConnection,'read'>) {
   const recent=await latest(5);
   if (recent.uidValidity!==parsed.uidValidity) throw new MailError('STALE_UID');
   if (!recent.messages.some(m=>m.uid===parsed.uid)) throw new MailError('OUTSIDE_RECENT_WINDOW');
-  return connection.read(client=>readTextBody(client,parsed.uid,parsed.uidValidity));
+  return connection.read(async client=>{
+   const body=await readTextBody(client,parsed.uid,parsed.uidValidity);
+   if (body.text===null) throw new MailError(body.bodyUnavailable);
+   return body;
+  });
  }
  return {latest,recentSearch,recentBody};
 }

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp,readFile,rm,stat,writeFile } from 'node:fs/promises';
+import { mkdir,mkdtemp,readFile,rm,stat,writeFile } from 'node:fs/promises';
 import os from 'node:os';import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-workflow.js';
 import { withStateStore } from '../src/typed/atomic-store.ts';
 import { openInboxConnection } from '../src/inbox-connection.js';import { catchupRead } from '../src/catchup-read.js';
@@ -12,6 +13,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas } from '../src/backend-protocol.js';
 import { CONFIG_DIGEST } from '../src/mail-protocol.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { syntheticInbox } from './fixtures/catchup-imap.mjs';
 async function fixture(run){const dir=await mkdtemp(path.join(os.tmpdir(),'mailbox-workflow-'));const file=path.join(dir,'state.json');let upper=0,validity='777',fail=false;const calls=[];
  const mail={page:async(c,o)=>{if(validity!==c.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');const top=o.refreshSnapshot?upper:c.upperUid;const end=Math.min(top,c.afterUid+200);calls.push([c.afterUid,end]);return {uidValidity:validity,messages:Array.from({length:end-c.afterUid},(_,i)=>({uid:c.afterUid+i+1,messageId:`<${c.afterUid+i+1}@example.invalid>`,date:'2026-10-14',receivedAt:'2026-10-14T00:00:00.000Z',size:42,from:[]})),window:{uidValidity:validity,afterUid:c.afterUid,upperUid:end},nextCursor:{uidValidity:validity,afterUid:end,upperUid:top},hasMore:end<top};},
  windowBody:async i=>{if(fail)throw Error('BODY_FAILED');if(i.uidValidity!==validity)throw Error('UIDVALIDITY_RESET_REQUIRED');return {uid:i.uid,text:'synthetic-private-body',subject:'synthetic-private-subject',readStatePreserved:true};}};
@@ -77,6 +79,120 @@ test('monitor next reaches catch-up through the catch-up adapter and backend ser
  const result=await served(createCatchupServer(backendMail()),transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
  assert.equal(result.status,'MESSAGE_READY');assert.equal(result.body.uid,1);assert.equal(result.body.text,'synthetic');assert.equal(f.calls.length,0);
 }));
+test('workflow returns the metadata-only body supplied by its adapter',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(1);
+ const body={uid:1,subject:'Synthetic subject',text:null,bodyUnavailable:'NO_TEXT_BODY',readStatePreserved:true};
+ f.mail.windowBody=async()=>body;
+
+ const next=await f.call({action:'next'});
+ assert.equal(next.status,'MESSAGE_READY');
+ assert.deepEqual(next.body,body);
+ assert.doesNotMatch(await readFile(f.file,'utf8'),/Synthetic subject|NO_TEXT_BODY/);
+}));
+test('monitor resumes a pending message without usable text and advances after acceptance',async t=>{
+ for(const body of ['missing-text','unsupported-mime']) await t.test(body,()=>fixture(async f=>{
+  await f.call({action:'init',uidValidity:'777',afterUid:0});
+  const next=async()=>{
+   const connection=syntheticInbox({body});
+   try {
+    return await served(createCatchupServer(catchupRead(connection)),transport=>
+     withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
+   } finally {connection.close();}
+  };
+
+  const ready=await next();
+  assert.equal(ready.status,'MESSAGE_READY');
+  assert.equal(ready.body.uid,1);
+  assert.equal(ready.body.subject,'Synthetic subject 1');
+  assert.deepEqual(ready.body.attachments,[{filename:'synthetic.pdf',contentType:'application/pdf',size:42}]);
+  assert.equal(ready.body.text,null);
+  assert.equal(ready.body.bodyUnavailable,'NO_TEXT_BODY');
+  assert.equal(ready.body.readStatePreserved,true);
+  assert.doesNotMatch(await readFile(f.file,'utf8'),/Synthetic subject|synthetic\.pdf|NO_TEXT_BODY/);
+
+  assert.deepEqual(await next(),ready);
+  assert.equal((await f.call({action:'reserve',deliveryId:ready.deliveryId})).status,'SEND_RESERVED');
+  assert.equal((await f.call({action:'accepted',deliveryId:ready.deliveryId,acceptanceRef:'synthetic-ref'})).status,'SEND_ACCEPTED');
+  const following=await next();
+  assert.equal(following.status,'MESSAGE_READY');
+  assert.equal(following.body.uid,2);
+  assert.equal(following.body.text,'Synthetic body');
+ }));
+});
+test('a body read timeout remains a failure through catch-up and leaves the delivery pending',t=>fixture(async f=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ const started=Promise.withResolvers();
+ const stalled=Promise.withResolvers();
+ const connection=syntheticInbox({beforeBody:()=>{
+  started.resolve();
+  return stalled.promise;
+ }});
+ try {
+  await served(createCatchupServer(catchupRead(connection)),async transport=>{
+   const result=withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport);
+   const failure=assert.rejects(result,{message:'TIMEOUT'});
+   await started.promise;
+   const pending=await readFile(f.file,'utf8');
+   t.mock.timers.tick(30000);
+   await failure;
+   assert.equal(await readFile(f.file,'utf8'),pending);
+  });
+  const status=await f.call({action:'status'});
+  assert.equal(status.cursor.afterUid,0);
+  assert.equal(status.pending.phase,'ready');
+ } finally {
+  stalled.resolve();
+  connection.close();
+ }
+}));
+
+test('metadata-only delivery still fails if the Seen flag changes',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ const connection=syntheticInbox({changedReadState:true});
+ try {
+  await served(createCatchupServer(catchupRead(connection)),transport=>
+   assert.rejects(withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport),{message:'READ_STATE_CHANGED'}));
+  const status=await f.call({action:'status'});
+  assert.equal(status.cursor.afterUid,0);
+  assert.equal(status.pending.phase,'ready');
+ } finally {connection.close();}
+}));
+
+test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
+ for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {
+  await t.test(error,()=>fixture(async f=>{
+   const configFile=path.join(f.dir,'runtime.json');
+   const installRoot=path.join(f.dir,'backend');
+   const config=JSON.parse(await readFile(new URL('./fixtures/runtime-config.json',import.meta.url)));
+   await mkdir(installRoot);
+   await writeFile(configFile,JSON.stringify({...config,installRoot,statePath:f.file}),{mode:0o600});
+   const bridge=`#!${process.execPath}
+process.env.MAIL_MCP_CONFIG=${JSON.stringify(configFile)};
+const {syntheticInbox}=await import(${JSON.stringify(new URL('./fixtures/catchup-imap.mjs',import.meta.url).href)});
+const {catchupRead}=await import(${JSON.stringify(new URL('../src/catchup-read.js',import.meta.url).href)});
+const {createFixedBackendServer}=await import(${JSON.stringify(new URL('../src/backend-server.js',import.meta.url).href)});
+const {StdioServerTransport}=await import(${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
+await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify(body)}}))).connect(new StdioServerTransport());
+`;
+   await writeFile(path.join(installRoot,'MailMcpBridge'),bridge,{mode:0o700});
+   const invoke=input=>spawnSync(process.execPath,['src/backend-request.js'],{
+    input:JSON.stringify(input),env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:configFile},encoding:'utf8',timeout:5000
+   });
+   const init=invoke({action:'init',uidValidity:'777',afterUid:0});
+   assert.equal(init.status,0,init.stderr || init.stdout);
+   const refused=invoke({action:'next'});
+   assert.equal(refused.status,1,refused.error?.message ?? refused.stderr);
+   assert.deepEqual(JSON.parse(refused.stdout),{error});
+   const result=invoke({action:'status'});
+   assert.equal(result.status,0,result.stderr || result.stdout);
+   const status=JSON.parse(result.stdout);
+   assert.equal(status.cursor.afterUid,0);
+   assert.equal(status.pending.phase,'ready');
+  }));
+ }
+});
 test('catch-up adapter passes the backend refusal code through',()=>served(createCatchupServer(backendMail({page:async()=>{throw Object.assign(Error('private detail'),{code:'STALE_UID'});}})),transport=>
  assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'STALE_UID'})));
 test('catch-up adapter rejects a page or body outside the backend output contract',async()=>{

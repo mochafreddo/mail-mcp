@@ -1,0 +1,47 @@
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { openInboxConnection } from '../../src/inbox-connection.js';
+
+export function syntheticInbox({body='missing-text', beforeBody, changedReadState=false}={}) {
+  const received = new Date('2026-10-14T00:00:00.000Z');
+  const attachment = {type:'application/pdf',part:'2',disposition:'attachment',parameters:{name:'synthetic.pdf'},size:42};
+  const plain = {type:'text/plain',part:'1'};
+  const rows = [1,2].map(uid => ({
+    uid, internalDate:received, flags:new Set(), size:100,
+    envelope:{subject:`Synthetic subject ${uid}`,messageId:`<${uid}@example.invalid>`},
+    bodyStructure:uid===1
+      ? {type:'multipart/mixed',childNodes:body==='missing-text'?[attachment]:[plain,attachment]}
+      : plain
+  }));
+
+  const client = Object.assign(new EventEmitter(), {
+    mailbox:{uidValidity:777n,uidNext:3,readOnly:true},
+    connect:async()=>{},
+    close:()=>{},
+    getMailboxLock:async()=>({release(){}}),
+    fetchAll:async range=>rows.filter(({uid})=>{
+      const [first,last] = range.split(':').map(Number);
+      return last===undefined ? range.split(',').includes(String(uid)) : first<=uid && uid<=last;
+    }),
+    fetchOne:async (uid,query)=>{
+      if (query.internalDate && body==='expunged') return false;
+      const row = rows[uid-1];
+      if (query.internalDate && body==='outside') return {...row,internalDate:new Date('2025-12-31T23:59:59Z')};
+      if (query.bodyStructure && beforeBody) await beforeBody();
+      if (query.flags && !query.bodyStructure && changedReadState) return {...row,flags:new Set(['\\Seen'])};
+      return row;
+    },
+    download:async uid=>{
+      if (uid===1 && body==='missing-text') throw Error('No text part to download');
+      const unsupported = uid===1 && body==='unsupported-mime';
+      return {
+        meta:{contentType:unsupported?'application/octet-stream':'text/plain'},
+        content:Readable.from([unsupported?'discarded bytes':'Synthetic body'])
+      };
+    }
+  });
+  return openInboxConnection({
+    config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),
+    clientFactory:()=>client
+  });
+}
