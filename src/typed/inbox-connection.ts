@@ -13,7 +13,15 @@ export type InboxConnection={
 };
 export type ConnectionOptions={config:()=>MailConfig;clientFactory?:(options:ImapFlowOptions)=>ImapFlow};
 
-// One read-only INBOX connection per MCP session: authenticates at most once, never reconnects after close or failure.
+function refuseDispatchAfterClose(client:ImapFlow,closed:()=>boolean){
+ const originalExec=Reflect.get(client,'exec');
+ if(typeof originalExec!=='function')return;
+ Reflect.set(client,'exec',function(this:unknown,...args:unknown[]){
+  if(closed())throw new MailError('SESSION_CLOSED');
+  return Reflect.apply(originalExec,this,args);
+ });
+}
+
 export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o)}:ConnectionOptions):InboxConnection {
  let attempts=0,authMethod:AuthMethod='NOT_OBSERVED',authCommandCount=0,stopped=false;
  let failure:AuthFailure|null=null,dispatchDiagnostic:ReturnType<typeof dispatchResponseDiagnostic>|null=null;
@@ -24,14 +32,7 @@ export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o)}:Co
   if(!initializing) initializing=(async()=>{
    const settings=config();if(settings.pass.includes('\0'))throw new MailError('CONFIG_REJECTED');
    const created=clientFactory(imapOptions(settings));client=created;created.on('error',()=>{});
-   // Fence every dispatch, including continuations resumed after a timeout.
-   const originalExec=Reflect.get(created,'exec');
-   if(typeof originalExec==='function'){
-    Reflect.set(created,'exec',function(this:unknown,...args:unknown[]){
-     if(stopped)throw new MailError('SESSION_CLOSED');
-     return Reflect.apply(originalExec,this,args);
-    });
-   }
+   refuseDispatchAfterClose(created,()=>stopped);
    const observed=observeAuthentication(created,method=>{
     if(authCommandCount>=1)throw new MailError('AUTH_ATTEMPT_ALREADY_RESERVED');
     authCommandCount++;authMethod=method;
@@ -58,7 +59,6 @@ export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o)}:Co
    })(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{close();reject(new MailError('TIMEOUT'));},30000);})]);
   }catch(error){
    if(error instanceof MailError){close();throw error;}
-   // Never forward library/server errors: they can contain passwords, queries or mail data.
    const details=authenticationDiagnostic(error);
    failure=Object.freeze({...details,...(dispatchDiagnostic||{}),authMethod,authCommandCount});
    close();throw new MailError(details.error);

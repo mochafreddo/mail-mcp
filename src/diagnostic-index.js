@@ -21,6 +21,6 @@ export function createDiagnosticServer(connection,account) {
       const result={account,...output,authAttempts:d.attempts,authMethod:d.authMethod,authCommandCount:d.authCommandCount};
       return {content:[{type:'text',text:JSON.stringify(result)}],structuredContent:result};
     }catch(error){const d=connection.diagnostics();return {isError:true,content:[{type:'text',text:JSON.stringify({error:error instanceof MailError?error.code:'IMAP_UNAVAILABLE',
-      ...(d.failure||{}),authAttempts:d.attempts})}]};}
+      ...d.failure,authAttempts:d.attempts})}]};}
   });return server;
 }

@@ -3,7 +3,6 @@ import { MailError, summary, schemas } from './mail.ts';
 import type { InboxConnection } from './inbox-connection.ts';
 import { readTextBody } from './catchup-read.ts';
 
-// Diagnostic recent reads: only the latest at most five INBOX messages. Not part of the backend payload.
 export function recentRead(connection:Pick<InboxConnection,'read'>) {
  async function latest(limit=3) {
   if (!Number.isInteger(limit) || limit<1 || limit>5) throw new MailError('LOCAL_INPUT_REJECTED');
@@ -12,7 +11,6 @@ export function recentRead(connection:Pick<InboxConnection,'read'>) {
    if (!Number.isInteger(count) || count<0) throw new MailError('IMAP_UNAVAILABLE');
    const uidValidity=String(client.mailbox.uidValidity);
    if (!count) return {mailbox:'INBOX',uidValidity,messages:[]};
-   // Only the last at most five sequence positions; never SEARCH ALL or fetch every UID.
    const rows=await client.fetchAll(`${Math.max(1,count-limit+1)}:${count}`,{envelope:true,flags:true,size:true},{uid:false});
    return {mailbox:'INBOX',uidValidity,messages:rows.sort((a,b)=>b.uid-a.uid).slice(0,limit).map(summary)};
   });

@@ -78,6 +78,11 @@ test('workflow-only update changes workflow bytes but leaves frozen helper, sign
  }finally{await rm(tmp,{recursive:true,force:true});}
 });
 
+test('failed package lookup leaves no target behind, so a rerun is not blocked',async()=>{
+ const tmp=await mkdtemp(path.join(os.tmpdir(),'split-lookup-')),PATH=process.env.PATH;process.env.PATH='/usr/bin:/bin';
+ try{await assert.rejects(buildWorkflow(process.cwd(),tmp+'/target'),{message:'LOCK_LIST_FAILED'});assert.equal(existsSync(tmp+'/target'),false);}
+ finally{process.env.PATH=PATH;await rm(tmp,{recursive:true,force:true});}
+});
 test('build closure rejects a dynamic relative import outside the declared workflow payload',async()=>{
  const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-')),source=tmp+'/source';
  try{
