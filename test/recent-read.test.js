@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { openInboxConnection } from '../src/inbox-connection.js';
 import { recentRead } from '../src/recent-read.js';
-import { textPart, TEXT_BODY_BYTES } from '../src/catchup-read.js';
+import { readTextBody, textPart, TEXT_BODY_BYTES } from '../src/catchup-read.js';
 
 function fixture({changed=false,empty=false,noText=false}={}) {
   const calls=[]; const c=new EventEmitter();
@@ -55,4 +55,12 @@ test('recent read rejects wide windows and other mailboxes before mail access',a
 test('text part selector skips named/attached and forwarded content, prefers inline plain text',()=>{
   assert.equal(textPart({type:'multipart/mixed',childNodes:[{type:'text/plain',part:'1',parameters:{name:'file.txt'}},{type:'message/rfc822',part:'2',childNodes:[{type:'text/plain',part:'2.1'}]},{type:'text/html',part:'3'},{type:'text/plain',part:'4'}]}).selected.part,'4');
   assert.equal(textPart({type:'text/plain'}).selected.part,'1');
+});
+// Characterization: expected text is the output of the mailparser 3.9.38 path this conversion replaced.
+test('HTML-only body converts to plain text without style, script or markup',async()=>{
+  const html='<html><head><style>p{color:red}</style><script>x()</script></head><body>\r\n<p>Hello <b>world</b> &amp; caf&eacute; 한글</p>\r\n<ul><li>one</li><li>two</li></ul><a href="https://example.invalid/x">link</a><br><table><tr><td>a</td><td>b</td></tr></table></body></html>\r\n';
+  const client={mailbox:{uidValidity:777n},
+    fetchOne:async uid=>({uid,size:1,flags:new Set(),envelope:{subject:'s'},bodyStructure:{type:'text/html',part:'1'}}),
+    download:async()=>({meta:{contentType:'text/html'},content:Readable.from([Buffer.from(html)])})};
+  assert.equal((await readTextBody(client,5,'777')).text,'Hello world & café 한글\n\n * one\n * two\n\nlink [https://example.invalid/x]\n\n\nab');
 });

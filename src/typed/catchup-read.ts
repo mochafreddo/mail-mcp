@@ -1,5 +1,5 @@
 import type {FetchMessageObject,MessageStructureObject} from 'imapflow';
-import { simpleParser } from 'mailparser';
+import { convert } from 'html-to-text';
 import { MailError, summary, type ReadClient } from './mail.ts';
 import type { InboxConnection } from './inbox-connection.ts';
 import { cursorSchema,START_BOUNDARY,RUNTIME_CONFIG } from './mail-protocol.ts';
@@ -50,7 +50,7 @@ export async function readTextBody(client:ReadClient,uid:number,uidValidity:stri
   chunks.push(data);
  }
  const decoded=Buffer.concat(chunks).toString('utf8');
- const text=selected.type==='text/html' ? (await simpleParser(Buffer.from(`Content-Type: text/html; charset=utf-8\r\n\r\n${decoded}`),{skipTextToHtml:true,skipImageLinks:true})).text||'' : decoded;
+ const text=selected.type==='text/html' ? convert(decoded.replace(/\r?\n/g,'\n')) : decoded;
  const after=await client.fetchOne(uid,{flags:true},{uid:true});
  if (!after || after.uid!==uid) throw new MailError('NOT_FOUND');
  const seenBefore=before.flags?.has('\\Seen')||false;

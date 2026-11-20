@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 export const SPLIT_VERSION='0.6.0';
 export const BACKEND_FILES=['backend-index.js','backend-server.js','backend-protocol.js','mail-protocol.js','inbox-connection.js','catchup-read.js','mail.js','diagnostic-status.js','accounts.js'];
-BACKEND_FILES.push(...BACKEND_FILES.filter(n=>!n.endsWith('index.js')).map(n=>'typed/'+n.replace(/\.js$/,'.ts')),'typed/external-errors.ts','typed/mailparser.d.ts','typed/runtime-config.ts','typed/state-contract.ts');
+BACKEND_FILES.push(...BACKEND_FILES.filter(n=>!n.endsWith('index.js')).map(n=>'typed/'+n.replace(/\.js$/,'.ts')),'typed/external-errors.ts','typed/html-to-text.d.ts','typed/runtime-config.ts','typed/state-contract.ts');
 export const WORKFLOW_FILES=['backend-client.js','backend-request.js','workflow-command.js','backend-protocol.js','mail-protocol.js','mailbox-workflow.js','typed/mailbox-workflow.ts','typed/atomic-store.ts'];
 WORKFLOW_FILES.push('typed/backend-client.ts','typed/backend-protocol.ts','typed/mail-protocol.ts','typed/external-errors.ts','typed/runtime-config.ts','typed/state-contract.ts');
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -38,7 +38,7 @@ async function payload(project,target,files,names,sourceProject=project){if(exis
 }
 export async function buildBackend(project,target){
  const config=validateRuntimeConfig(JSON.parse(await readFile(process.env.MAIL_MCP_BUILD_CONFIG || project+'/config/example.json','utf8')));
- await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','mailparser']);
+ await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text']);
  await writeFile(target+'/payload/runtime-config.json',JSON.stringify(config,null,2)+'\n');
  target=await realpath(target); // macOS /tmp and /var aliases must match the native symlink guard.
  const files=await fingerprints(target+'/payload');const indexed=Object.fromEntries(Object.entries(files).map(([k,v])=>['payload/'+k,v]));
