@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js';
 import {errorField} from './external-errors.ts';
+import type {MailAdapter} from './mailbox-workflow.ts';
 type CallResult=Awaited<ReturnType<Client['callTool']>>;
 type Call=(request:unknown)=>Promise<CallResult>;
 type Pipe={on(event:'data',listener:(chunk:Buffer|string)=>void):unknown};
@@ -18,10 +19,10 @@ function checked(raw:unknown){
 }
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { backendSchemas as catchupSchemas } from '../backend-protocol.js';
+import { backendSchemas as catchupSchemas,backendOutputs } from '../backend-protocol.js';
 import { PUBLIC_ACCOUNT,RUNTIME_CONFIG,CONFIG_DIGEST } from '../mail-protocol.js';
 export const BACKEND_BRIDGE=RUNTIME_CONFIG.installRoot+'/MailMcpBridge';
-export async function withMailClient<T>(action:(call:Call)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
+async function withMailClient<T>(action:(call:Call)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
   if(!transportFactory&&(!BACKEND_BRIDGE.startsWith('/')||/[\x00-\x1f\x7f]/.test(BACKEND_BRIDGE)))throw Error('MCP_UNAVAILABLE');
   const transport:ClientTransport=transportFactory?transportFactory():new StdioClientTransport({command:BACKEND_BRIDGE,args:[PUBLIC_ACCOUNT],env:{PATH:'/usr/bin:/bin'},stderr:'pipe'});
   // Native raw diagnostics never forwarded; only exact safe classifications retained.
@@ -51,7 +52,29 @@ export async function withMailClient<T>(action:(call:Call)=>Promise<T>,transport
     });
   }finally{await client.close();}
 }
-export async function callMailTool(request:unknown,transportFactory?:TransportFactory){
-  checked(request);
-  return withMailClient(call=>call(request),transportFactory);
+export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
+  return withMailClient(async call=>{
+    const invoke=async(name:'mail_list'|'mail_fetch',args:object)=>{
+      const result=await call({name,arguments:{account:PUBLIC_ACCOUNT,...args}});
+      if(result.isError)throw Error(refusal(result));
+      return result.structuredContent;
+    };
+    return action({
+      page:async(cursor,options)=>{
+        const output=backendOutputs.list.safeParse(await invoke('mail_list',{cursor,refreshSnapshot:options.refreshSnapshot}));
+        if(!output.success||!('messages' in output.data))throw Error('OUTPUT_REJECTED');
+        return output.data;
+      },
+      windowBody:async input=>{
+        const output=backendOutputs.fetch.safeParse(await invoke('mail_fetch',input));
+        if(!output.success)throw Error('OUTPUT_REJECTED');
+        return output.data;
+      }
+    });
+  },transportFactory);
+}
+function refusal(result:CallResult):string{
+  const first=Array.isArray(result.content)?result.content[0]:undefined;
+  try{const code=errorField(JSON.parse(String(errorField(first,'text'))),'error');if(typeof code==='string')return code;}catch{}
+  return 'MCP_UNAVAILABLE';
 }

@@ -7,7 +7,10 @@ import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-
 import { withStateStore } from '../src/typed/atomic-store.ts';
 import { openInboxConnection } from '../src/inbox-connection.js';import { catchupRead } from '../src/catchup-read.js';
 import {createFixedBackendServer as createCatchupServer} from '../src/backend-server.js';
-import { withMailClient } from '../src/backend-client.js';
+import { withCatchupAdapter } from '../src/backend-client.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { backendSchemas } from '../src/backend-protocol.js';
+import { CONFIG_DIGEST } from '../src/mail-protocol.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 async function fixture(run){const dir=await mkdtemp(path.join(os.tmpdir(),'mailbox-workflow-'));const file=path.join(dir,'state.json');let upper=0,validity='777',fail=false;const calls=[];
  const mail={page:async(c,o)=>{if(validity!==c.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');const top=o.refreshSnapshot?upper:c.upperUid;const end=Math.min(top,c.afterUid+200);calls.push([c.afterUid,end]);return {uidValidity:validity,messages:Array.from({length:end-c.afterUid},(_,i)=>({uid:c.afterUid+i+1,messageId:`<${c.afterUid+i+1}@example.invalid>`,date:'2026-10-14',receivedAt:'2026-10-14T00:00:00.000Z',size:42,from:[]})),window:{uidValidity:validity,afterUid:c.afterUid,upperUid:end},nextCursor:{uidValidity:validity,afterUid:end,upperUid:top},hasMore:end<top};},
@@ -62,17 +65,30 @@ test('delivered Message-ID plus metadata dedup skips repeated UID occurrence; mi
  const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});await f.call({action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'ref'});
  assert.equal((await f.call({action:'next'})).body.uid,3);
 }));
-test('MCP rejects latest-baseline and other account; same SDK transport drives page and body',async()=>{
- const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',receivedAt:'2026-10-14T00:00:00.000Z',size:4,read:false};
- const mail={inspect:async()=>({mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}}),page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};
- const server=createCatchupServer(mail);const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);
- try{await withMailClient(async call=>{
- await assert.rejects(call({name:'mail_list',arguments:{account:'other'}}),{message:'ACCOUNT_REJECTED'});
- await assert.rejects(call({name:'mail_list',arguments:{account:'primary',baseline:true}}), /./);
- const r=await call({name:'mail_list',arguments:{account:'primary',cursor:{uidValidity:'777',afterUid:0,upperUid:0},refreshSnapshot:true}});assert.equal(r.structuredContent.messages.length,1);
- const body=await call({name:'mail_fetch',arguments:{account:'primary',uid:1,uidValidity:'777',window:r.structuredContent.window}});assert.equal(body.structuredContent.readStatePreserved,true);
- },()=>a);}finally{await server.close();}
+const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',receivedAt:'2026-10-14T00:00:00.000Z',size:4,read:false};
+function backendMail(overrides={}){const mail={inspect:async()=>({mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}}),page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};return {...mail,...overrides};}
+async function served(server,run){const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);try{return await run(()=>a);}finally{await server.close();}}
+const inspectOutput={configDigest:CONFIG_DIGEST,account:'primary',mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}};
+function contractServer(fetch,page=inspectOutput){const server=new McpServer({name:'synthetic-contract',version:'1'});
+ for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetch():{content:[{type:'text',text:'{}'}],structuredContent:raw.inspect?inspectOutput:page});return server;}
+const window1={uidValidity:'777',afterUid:0,upperUid:1};
+test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ const result=await served(createCatchupServer(backendMail()),transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
+ assert.equal(result.status,'MESSAGE_READY');assert.equal(result.body.uid,1);assert.equal(result.body.text,'synthetic');assert.equal(f.calls.length,0);
+}));
+test('catch-up adapter passes the backend refusal code through',()=>served(createCatchupServer(backendMail({page:async()=>{throw Object.assign(Error('private detail'),{code:'STALE_UID'});}})),transport=>
+ assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'STALE_UID'})));
+test('catch-up adapter rejects a page or body outside the backend output contract',async()=>{
+ await served(contractServer(()=>({content:[{type:'text',text:'{}'}],structuredContent:{configDigest:CONFIG_DIGEST}})),transport=>withCatchupAdapter(async mail=>{
+  await assert.rejects(mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),{message:'OUTPUT_REJECTED'});
+  await assert.rejects(mail.windowBody({uid:1,uidValidity:'777',window:window1}),{message:'OUTPUT_REJECTED'});
+ },transport));
 });
+test('catch-up adapter rejects a page that fails the backend output contract outright',()=>served(contractServer(()=>({isError:true,content:[]}),{configDigest:CONFIG_DIGEST,messages:'not a list'}),transport=>
+ assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'OUTPUT_REJECTED'})));
+test('catch-up adapter reports a malformed backend refusal as unavailable',()=>served(contractServer(()=>({isError:true,content:[{type:'text',text:'not json'}]})),transport=>
+ assert.rejects(withCatchupAdapter(mail=>mail.windowBody({uid:1,uidValidity:'777',window:window1}),transport),{message:'MCP_UNAVAILABLE'})));
 test('Mailbox catchup page operations reuse one authentication and EXAMINE locks',async()=>{
  let connects=0;const c=new EventEmitter();Object.assign(c,{connect:async()=>connects++,close:()=>{},mailbox:{uidValidity:777n,uidNext:3,readOnly:true},getMailboxLock:async(_b,o)=>{assert.equal(o.readOnly,true);return {release(){}};},fetchAll:async()=>[]});
  const connection=openInboxConnection({config:()=>({host:'imap.example.invalid',user:'primary',pass:'synthetic'}),clientFactory:()=>c}),mail=catchupRead(connection);
@@ -98,7 +114,7 @@ test('schema rejects stored content and foreign account',()=>{
 });
 test('reconciliation-only parent action does not start MCP or authenticate',async()=>{
  const [a]=InMemoryTransport.createLinkedPair();let started=false;a.start=async()=>{started=true;throw Error('must not start');};
- const result=await withMailClient(async()=>({status:'DELIVERY_RECONCILIATION_REQUIRED'}),()=>a);
+ const result=await withCatchupAdapter(async()=>({status:'DELIVERY_RECONCILIATION_REQUIRED'}),()=>a);
  assert.equal(result.status,'DELIVERY_RECONCILIATION_REQUIRED');assert.equal(started,false);
 });
 test('2026-01-01 UTC midnight is inclusive and uses receipt time, never sender Date',async()=>{
