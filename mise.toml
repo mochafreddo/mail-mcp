@@ -1,0 +1,7 @@
+[tools]
+node = "26.13.1"
+pnpm = "12.20.0"
+
+[settings]
+# The split build copies process.execPath into the payload; only the self-contained mise Node can run there.
+activate_aggressive = true

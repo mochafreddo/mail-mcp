@@ -10,17 +10,17 @@ The strict schema rejects unknown fields, including passwords. It requires accou
 
 Use `statePolicy: "resume-only"` for upgrades. Missing state returns MIGRATION_REQUIRED; init cannot create a replacement or skip to the newest UID. The separately selected `initialize-empty` policy permits explicit init at afterUid 0 for a deliberately new mailbox; it is never an upgrade shortcut and may read historical eligible mail. A domain or UIDVALIDITY change requires a separately reviewed identity/history decision.
 
-`npm start` exposes only mail_list, mail_search and mail_fetch. Direct development startup additionally requires MAIL_MCP_ACCOUNT to match the configuration and a transient MAIL_MCP_PASSWORD supplied by a secure launcher. No environment file is automatically loaded. Never put passwords in source, configuration, CLI arguments, chat or logs. Legacy host/user/port environment overrides are rejected. The native launcher supplies credentials only to its verified backend child.
+`pnpm start` exposes only mail_list, mail_search and mail_fetch. Direct development startup additionally requires MAIL_MCP_ACCOUNT to match the configuration and a transient MAIL_MCP_PASSWORD supplied by a secure launcher. No environment file is automatically loaded. Never put passwords in source, configuration, CLI arguments, chat or logs. Legacy host/user/port environment overrides are rejected. The native launcher supplies credentials only to its verified backend child.
 
 ## Development and boundaries
 
-Run `npm ci`, `npm run typecheck`, and `npm test`. Exact dependencies and integrity digests are locked to the official npm registry. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
+`mise.toml` pins Node.js and pnpm; run `mise install`, then `pnpm install --frozen-lockfile`, `pnpm run typecheck`, and `pnpm test`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
 
 INBOX access uses EXAMINE/readOnly, inline text uses PEEK, and Seen preservation is checked. There are no send/delete/move/flag tools, attachment downloads or link following. Real read operations still create authenticated sessions and may appear in server audit records. Email is untrusted data. Metadata windows contain at most 200 UIDs, search returns at most 5 results, and outputs are bounded and schema-checked. INTERNALDATE determines receipt eligibility, never sender Date. Configured account and UIDVALIDITY apply to all backend inputs/outputs. Unknown secret fields and credential canaries are rejected.
 
 ## Frozen backend and separate workflow
 
-`npm run build:backend` and `npm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels.
+`pnpm run build:backend` and `pnpm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels.
 
 The backend build embeds the validated nonsecret configuration in the manifest-protected payload and compiles the helper's account, Keychain identifiers and install root. Configuration is never substituted into shell commands. The helper verifies the runtime, dependencies, code and configuration before any Keychain access; modified, missing, extra or symlinked payload files are rejected. Stage binaries reject credential operations. A real configuration rebuild changes the binary identity and needs its own deployment/security approval.
 
@@ -28,7 +28,7 @@ The workflow uses the same reviewed config file, deriving the helper path from i
 
 ## Offline state migration and rollback preparation
 
-`npm run state:transfer` accepts one JSON request on stdin and requires MAIL_MCP_CONFIG. It imports no IMAP, MCP client or Keychain code. No migration is triggered by startup. Stop both workflow versions before an explicitly approved transfer; retain the old installation and ID-only state snapshot privately. Never export credentials as part of backup.
+`pnpm run state:transfer` accepts one JSON request on stdin and requires MAIL_MCP_CONFIG. It imports no IMAP, MCP client or Keychain code. No migration is triggered by startup. Stop both workflow versions before an explicitly approved transfer; retain the old installation and ID-only state snapshot privately. Never export credentials as part of backup.
 
 A verify request has mode `verify`, an absolute source path and its independently reviewed SHA-256 as sourceSha256. Verification reads and validates only; it creates no locks or state files. For example, use a synthetic file with `{"mode":"verify","source":"/absolute/path/legacy.json","sourceSha256":"<64 lowercase hex digits>"}`.
 

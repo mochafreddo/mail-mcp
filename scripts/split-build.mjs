@@ -1,6 +1,6 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
 import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync,readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -13,15 +13,22 @@ WORKFLOW_FILES.push('typed/backend-client.ts','typed/backend-protocol.ts','typed
 const sha=b=>createHash('sha256').update(b).digest('hex');
 async function copyTree(source,target){const s=await lstat(source);if(s.isSymbolicLink())throw Error('BUILD_SYMLINK_REJECTED');if(s.isDirectory()){await mkdir(target,{recursive:true});for(const n of await readdir(source))if(n!=='.bin')await copyTree(source+'/'+n,target+'/'+n);}else if(s.isFile()){await mkdir(path.dirname(target),{recursive:true});await copyFile(source,target);}else throw Error('BUILD_FILE_REJECTED');}
 export async function fingerprints(root){const files={};async function scan(dir){for(const n of (await readdir(dir)).sort()){const f=dir+'/'+n,s=await lstat(f);if(s.isSymbolicLink())throw Error('BUILD_SYMLINK_REJECTED');if(s.isDirectory())await scan(f);else files[path.relative(root,f)]=sha(await readFile(f));}}await scan(root);return files;}
-function closure(lock,names){const found=new Set();function resolve(owner,name){let p=owner;while(p){const k=p+'/node_modules/'+name;if(lock.packages[k])return k;const i=p.lastIndexOf('/node_modules/');p=i<0?'':p.slice(0,i);}const k='node_modules/'+name;if(lock.packages[k])return k;throw Error('LOCK_DEPENDENCY_MISSING');}
- function visit(key){if(found.has(key))return;const p=lock.packages[key];if(!p||p.dev)throw Error('DEV_PACKAGE_REJECTED');found.add(key);for(const n of Object.keys(p.dependencies||{}))visit(resolve(key,n));for(const n of Object.keys(p.optionalDependencies||{})){try{visit(resolve(key,n));}catch(e){if(e.message!=='LOCK_DEPENDENCY_MISSING')throw e;}}}
- for(const n of names)visit(resolve('',n));return [...found].sort();}
+// Follows Node resolution through the installed hoisted node_modules tree (pnpm nodeLinker: hoisted).
+function closure(project,names){const found=new Set();const manifest=k=>JSON.parse(readFileSync(project+'/'+k+'/package.json','utf8'));
+ function resolve(owner,name){let p=owner;while(p){const k=p+'/node_modules/'+name;if(existsSync(project+'/'+k+'/package.json'))return k;const i=p.lastIndexOf('/node_modules/');p=i<0?'':p.slice(0,i);}const k='node_modules/'+name;if(existsSync(project+'/'+k+'/package.json'))return k;throw Error('DEPENDENCY_MISSING');}
+ function visit(key){if(found.has(key))return;const p=manifest(key);found.add(key);for(const n of Object.keys(p.dependencies||{}))visit(resolve(key,n));for(const n of Object.keys(p.optionalDependencies||{})){try{visit(resolve(key,n));}catch(e){if(e.message!=='DEPENDENCY_MISSING')throw e;}}}
+ for(const n of names)visit(resolve('',n));
+ // The installed tree is not the authority: every copied package must be a production entry of the frozen lockfile.
+ // pnpm run prepends node_modules/.bin; a dependency's bin must not stand in for pnpm.
+ const PATH=(process.env.PATH||'').split(path.delimiter).filter(d=>d&&!path.resolve(d).startsWith(path.resolve(project)+path.sep)).join(path.delimiter);
+ const listed=spawnSync('pnpm',['ls','--prod','--depth','Infinity','--parseable'],{cwd:project,encoding:'utf8',env:{...process.env,PATH}});if(listed.status!==0)throw Error('LOCK_LIST_FAILED');
+ const production=new Set(listed.stdout.split('\n').map(l=>path.relative(project,l)));for(const k of found)if(!production.has(k))throw Error('DEV_PACKAGE_REJECTED');
+ return [...found].sort();}
 async function payload(project,target,files,names,sourceProject=project){if(existsSync(target))throw Error('NO_OVERWRITE');await mkdir(target,{recursive:true});
- const lock=JSON.parse(await readFile(project+'/package-lock.json','utf8'));
  for(const n of files)await copyTree(sourceProject+'/src/'+n,target+'/src/'+n);
- const deps={};for(const n of names)deps[n]=lock.packages[''].dependencies[n];
+ const declared=JSON.parse(await readFile(project+'/package.json','utf8')).dependencies;const deps={};for(const n of names)deps[n]=declared[n];
  await writeFile(target+'/package.json',JSON.stringify({name:'mail-fixed-split',version:SPLIT_VERSION,private:true,type:'module',dependencies:deps},null,2)+'\n');
- for(const k of closure(lock,names))if(existsSync(project+'/'+k))await copyTree(project+'/'+k,target+'/'+k);
+ for(const k of closure(project,names))await copyTree(project+'/'+k,target+'/'+k);
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
  // Relative imports cannot escape the explicitly selected source closure.
  for(const n of files){const source=await readFile(target+'/src/'+n,'utf8');for(const m of source.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g)){const resolved=path.resolve(target+'/src',path.dirname(n),m[1]);if(!resolved.startsWith(path.resolve(target+'/src')+'/')||!existsSync(resolved))throw Error('SOURCE_CLOSURE_REJECTED');}}
