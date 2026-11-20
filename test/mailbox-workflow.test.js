@@ -69,8 +69,8 @@ const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[]
 function backendMail(overrides={}){const mail={inspect:async()=>({mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}}),page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};return {...mail,...overrides};}
 async function served(server,run){const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);try{return await run(()=>a);}finally{await server.close();}}
 const inspectOutput={configDigest:CONFIG_DIGEST,account:'primary',mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}};
-function contractServer(fetch,page=inspectOutput){const server=new McpServer({name:'synthetic-contract',version:'1'});
- for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetch():{content:[{type:'text',text:'{}'}],structuredContent:raw.inspect?inspectOutput:page});return server;}
+function contractServer({fetchResult,page=inspectOutput}){const server=new McpServer({name:'synthetic-contract',version:'1'});
+ for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetchResult():{content:[{type:'text',text:'{}'}],structuredContent:raw.inspect?inspectOutput:page});return server;}
 const window1={uidValidity:'777',afterUid:0,upperUid:1};
 test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
@@ -80,14 +80,14 @@ test('monitor next reaches catch-up through the catch-up adapter and backend ser
 test('catch-up adapter passes the backend refusal code through',()=>served(createCatchupServer(backendMail({page:async()=>{throw Object.assign(Error('private detail'),{code:'STALE_UID'});}})),transport=>
  assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'STALE_UID'})));
 test('catch-up adapter rejects a page or body outside the backend output contract',async()=>{
- await served(contractServer(()=>({content:[{type:'text',text:'{}'}],structuredContent:{configDigest:CONFIG_DIGEST}})),transport=>withCatchupAdapter(async mail=>{
+ await served(contractServer({fetchResult:()=>({content:[{type:'text',text:'{}'}],structuredContent:{configDigest:CONFIG_DIGEST}})}),transport=>withCatchupAdapter(async mail=>{
   await assert.rejects(mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),{message:'OUTPUT_REJECTED'});
   await assert.rejects(mail.windowBody({uid:1,uidValidity:'777',window:window1}),{message:'OUTPUT_REJECTED'});
  },transport));
 });
-test('catch-up adapter rejects a page that fails the backend output contract outright',()=>served(contractServer(()=>({isError:true,content:[]}),{configDigest:CONFIG_DIGEST,messages:'not a list'}),transport=>
+test('catch-up adapter rejects a page that fails the backend output contract outright',()=>served(contractServer({page:{configDigest:CONFIG_DIGEST,messages:'not a list'}}),transport=>
  assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'OUTPUT_REJECTED'})));
-test('catch-up adapter reports a malformed backend refusal as unavailable',()=>served(contractServer(()=>({isError:true,content:[{type:'text',text:'not json'}]})),transport=>
+test('catch-up adapter reports a malformed backend refusal as unavailable',()=>served(contractServer({fetchResult:()=>({isError:true,content:[{type:'text',text:'not json'}]})}),transport=>
  assert.rejects(withCatchupAdapter(mail=>mail.windowBody({uid:1,uidValidity:'777',window:window1}),transport),{message:'MCP_UNAVAILABLE'})));
 test('Mailbox catchup page operations reuse one authentication and EXAMINE locks',async()=>{
  let connects=0;const c=new EventEmitter();Object.assign(c,{connect:async()=>connects++,close:()=>{},mailbox:{uidValidity:777n,uidNext:3,readOnly:true},getMailboxLock:async(_b,o)=>{assert.equal(o.readOnly,true);return {release(){}};},fetchAll:async()=>[]});
