@@ -12,7 +12,6 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
   const commands = [];
   const sockets = new Set();
   const flags = new Set();
-  // Return an oversized literal even when the client requests a partial FETCH.
   const body = Buffer.from('Wire fixture body.\r\n'+'x'.repeat(TEXT_BODY_BYTES));
   const envelope = '(NIL "Wire Test" ((NIL NIL "sender" "example.invalid")) NIL NIL NIL NIL NIL NIL "<wire@example.invalid>")';
   const mime=Buffer.from('Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n');
