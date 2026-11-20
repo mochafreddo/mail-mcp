@@ -1,6 +1,6 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
 import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod } from 'node:fs/promises';
-import { existsSync,readFileSync } from 'node:fs';
+import { existsSync,readFileSync,realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -20,15 +20,19 @@ function closure(project,names){const found=new Set();const manifest=k=>JSON.par
  for(const n of names)visit(resolve('',n));
  // The installed tree is not the authority: every copied package must be a production entry of the frozen lockfile.
  // pnpm run prepends node_modules/.bin; a dependency's bin must not stand in for pnpm.
- const PATH=(process.env.PATH||'').split(path.delimiter).filter(d=>d&&!path.resolve(d).startsWith(path.resolve(project)+path.sep)).join(path.delimiter);
+ // The child runs in project, so a relative entry would resolve there: keep absolute entries outside the project only.
+ const root=realpathSync(project);const inside=d=>{try{const r=realpathSync(d);return r===root||r.startsWith(root+path.sep);}catch{return false;}};
+ const PATH=(process.env.PATH||'').split(path.delimiter).filter(d=>path.isAbsolute(d)&&!inside(d)).join(path.delimiter);
  const listed=spawnSync('pnpm',['ls','--prod','--depth','Infinity','--parseable'],{cwd:project,encoding:'utf8',env:{...process.env,PATH}});if(listed.status!==0)throw Error('LOCK_LIST_FAILED');
  const production=new Set(listed.stdout.split('\n').map(l=>path.relative(project,l)));for(const k of found)if(!production.has(k))throw Error('DEV_PACKAGE_REJECTED');
  return [...found].sort();}
-async function payload(project,target,files,names,sourceProject=project){if(existsSync(target))throw Error('NO_OVERWRITE');await mkdir(target,{recursive:true});
+async function payload(project,target,files,names,sourceProject=project){if(existsSync(target))throw Error('NO_OVERWRITE');
+ // Resolve and check the package set before creating target, so a lookup failure leaves nothing that blocks a rerun.
+ const packages=closure(project,names);await mkdir(target,{recursive:true});
  for(const n of files)await copyTree(sourceProject+'/src/'+n,target+'/src/'+n);
  const declared=JSON.parse(await readFile(project+'/package.json','utf8')).dependencies;const deps={};for(const n of names)deps[n]=declared[n];
  await writeFile(target+'/package.json',JSON.stringify({name:'mail-fixed-split',version:SPLIT_VERSION,private:true,type:'module',dependencies:deps},null,2)+'\n');
- for(const k of closure(project,names))await copyTree(project+'/'+k,target+'/'+k);
+ for(const k of packages)await copyTree(project+'/'+k,target+'/'+k);
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
  // Relative imports cannot escape the explicitly selected source closure.
  for(const n of files){const source=await readFile(target+'/src/'+n,'utf8');for(const m of source.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g)){const resolved=path.resolve(target+'/src',path.dirname(n),m[1]);if(!resolved.startsWith(path.resolve(target+'/src')+'/')||!existsSync(resolved))throw Error('SOURCE_CLOSURE_REJECTED');}}
