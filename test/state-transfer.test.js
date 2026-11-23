@@ -28,10 +28,15 @@ test('wrong hash/account/UIDVALIDITY/boundary/content/uninitialized source never
  }
 }));
 test('malformed v2 delivery bookkeeping is rejected before publishing a target',t=>setup(async f=>{
+ const oversizedUpperUid=f.original.pending.window.afterUid+201;
  const cases=[
   ['duplicate delivered entry',{...f.original,delivered:[...f.original.delivered,f.original.delivered[0]]}],
   ['duplicate accepted delivery ID',{...f.original,accepted:[...f.original.accepted,{...f.original.accepted[0],acceptanceRefHash:'e'.repeat(64)}]}],
-  ['wrong pending delivery ID',{...f.original,pending:{...f.original.pending,deliveryId:'f'.repeat(64)}}]
+  ['wrong pending delivery ID',{...f.original,pending:{...f.original.pending,deliveryId:'f'.repeat(64)}}],
+  ['pending window wider than 200 UID positions',{
+   ...f.original,cursor:{...f.original.cursor,upperUid:oversizedUpperUid},
+   pending:{...f.original.pending,window:{...f.original.pending.window,upperUid:oversizedUpperUid}}
+  }]
  ];
  for(const [name,state] of cases)await t.test(name,async()=>{
   const bytes=Buffer.from(JSON.stringify(state));await writeFile(f.source,bytes);

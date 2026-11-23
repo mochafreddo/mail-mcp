@@ -7,7 +7,7 @@ import type { Save } from './atomic-store.ts';
 export const MAILBOX_STATE=RUNTIME_CONFIG.statePath;
 export const mailboxStateSchema=createStateSchema(RUNTIME_CONFIG);
 export type {MailboxState} from './state-contract.ts';
-import {createStateSchema} from './state-contract.ts';
+import {createStateSchema,PAGE_UID_SPAN,isBoundedUidWindow,uidInWindow} from './state-contract.ts';
 import type {MailboxState} from './state-contract.ts';
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 export type Cursor=z.infer<typeof cursorSchema>;
@@ -70,7 +70,11 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
       if(result.uidValidity!==state.cursor.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
       cursorSchema.parse(result.nextCursor);cursorSchema.parse(result.window);
       const rows=result.messages;
-      if(result.nextCursor.uidValidity!==state.cursor.uidValidity||result.window.uidValidity!==state.cursor.uidValidity||result.window.afterUid!==state.cursor.afterUid||result.window.upperUid-result.window.afterUid>200||result.nextCursor.afterUid!==result.window.upperUid||result.nextCursor.afterUid<state.cursor.afterUid||rows.length>200||rows.some((m,i)=>!Number.isInteger(m.uid)||m.uid<=result.window.afterUid||m.uid>result.window.upperUid||(i&&m.uid<=rows[i-1].uid)))throw Error('CURSOR_REJECTED');
+      if(result.nextCursor.uidValidity!==state.cursor.uidValidity||
+         result.window.uidValidity!==state.cursor.uidValidity||result.window.afterUid!==state.cursor.afterUid||
+         !isBoundedUidWindow(result.window)||result.nextCursor.afterUid!==result.window.upperUid||
+         result.nextCursor.afterUid<state.cursor.afterUid||rows.length>PAGE_UID_SPAN||
+         rows.some((m,i)=>!uidInWindow(m.uid,result.window)||(i&&m.uid<=rows[i-1].uid)))throw Error('CURSOR_REJECTED');
       const {afterUid,upperUid}=result.nextCursor;
       if(!refreshSnapshot&&upperUid!==state.cursor.upperUid)throw Error('CURSOR_REJECTED');
       if(result.hasMore!==(afterUid<upperUid))throw Error('CURSOR_REJECTED');

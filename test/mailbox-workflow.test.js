@@ -278,6 +278,21 @@ test('sparse UID gaps checkpoint in bounded pages; later arrivals wait for next 
  for(let uid=401;uid<=405;uid++){const next=await f.call({action:'next'});assert.equal(next.body.uid,uid);await f.call({action:'skip',deliveryId:next.deliveryId});}
  assert.equal((await f.call({action:'next'})).body.uid,406);
 }));
+test('rejects an invalid UID window before checkpointing',async t=>{
+ for(const [name,upperUid,uid] of [['oversized window',201,1],['fractional UID',200,1.5]]){
+  await t.test(name,()=>fixture(async f=>{
+   await f.call({action:'init',uidValidity:'777',afterUid:0});
+   const before=await readFile(f.file);
+   f.mail.page=async()=>({
+    uidValidity:'777',messages:[{...summary,uid}],
+    window:{uidValidity:'777',afterUid:0,upperUid},
+    nextCursor:{uidValidity:'777',afterUid:upperUid,upperUid},hasMore:false
+   });
+   await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
+   assert.deepEqual(await readFile(f.file),before);
+  }));
+ }
+});
 test('rejects a changed upper UID in an active snapshot and keeps the previous page',async t=>{
  for(const upperUid of [404,406]){
   await t.test(`reported upper UID ${upperUid}`,()=>fixture(async f=>{

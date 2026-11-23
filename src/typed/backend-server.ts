@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas,backendOutputs } from '../backend-protocol.js';
 import { PUBLIC_ACCOUNT,START_BOUNDARY,CONFIG_DIGEST } from '../mail-protocol.js';
 import {errorField} from './external-errors.ts';
+import {uidInWindow} from './state-contract.ts';
 import type {z} from 'zod';
 import type {Cursor} from './mail-protocol.ts';
 type BackendMail={inspect():Promise<unknown>;page(cursor:Cursor,options:{refreshSnapshot:boolean}):Promise<unknown>;windowBody(input:z.output<typeof backendSchemas.fetch>):Promise<unknown>};
@@ -23,7 +24,7 @@ export function createFixedBackendServer(mail:BackendMail,{secret=process.env.MA
   try{
    const output=backendOutputs[method].parse({account:PUBLIC_ACCOUNT,...record(await run[method](raw)),configDigest:CONFIG_DIGEST});
    if('messages' in output&&output.messages.some(m=>Date.parse(m.receivedAt)<Date.parse(START_BOUNDARY.utc)))throw Error('OUTPUT_REJECTED');
-   if('window' in output&&(output.window.upperUid-output.window.afterUid>200||output.messages.some(m=>m.uid<=output.window.afterUid||m.uid>output.window.upperUid)))throw Error('OUTPUT_REJECTED');
+   if('window' in output&&output.messages.some(m=>!uidInWindow(m.uid,output.window)))throw Error('OUTPUT_REJECTED');
    if(hasSecret(output,secret))throw Error('OUTPUT_REJECTED');
    const text=JSON.stringify(output);if(Buffer.byteLength(text)>262144)throw Error('OUTPUT_REJECTED');
    return {content:[{type:'text' as const,text}],structuredContent:output};

@@ -26,6 +26,29 @@ test('fixed backend rejects other accounts, host/command/secret injection, overs
  ]){const r=await c.callTool(request);assert.equal(r.isError,true);assert.ok(!JSON.stringify(r).includes(secret));}
  });assert.equal(accesses,0);
 });
+test('fixed backend accepts the upper UID and rejects rows outside a 200-position window',async()=>{
+ const span={uidValidity:'777',afterUid:100,upperUid:300};
+ let uid=300;
+ await connected({page:async()=>({
+  mailbox:'INBOX',uidValidity:'777',messages:[{...summary,uid}],window:span,
+  nextCursor:{...span,afterUid:300},hasMore:false
+ })},async c=>{
+  const call=()=>c.callTool({name:'mail_list',arguments:{account,cursor:span}});
+  const accepted=await call();
+  assert.equal(accepted.isError,undefined);
+  assert.equal(accepted.structuredContent.messages[0].uid,300);
+  for(uid of [100,301]){
+   const result=await call();
+   assert.equal(result.isError,true);
+   assert.deepEqual(JSON.parse(result.content[0].text),{error:'REQUEST_OR_OUTPUT_REJECTED'});
+  }
+  const search=subject=>c.callTool({name:'mail_search',arguments:{account,window:span,filters:{subject}}});
+  const filtered=await search('no match');
+  assert.equal(filtered.isError,undefined);
+  assert.deepEqual(filtered.structuredContent.messages,[]);
+  assert.equal((await search(summary.subject)).isError,true);
+ });
+});
 test('fixed backend validates bounded output and never forwards unknown secret fields, credential strings or changed Seen state',async()=>{
  let response=page();await connected({page:async()=>response},async c=>{
  const call=()=>c.callTool({name:'mail_list',arguments:{account,cursor:{...window,upperUid:1}}});

@@ -59,6 +59,7 @@ test('real ImapFlow wire uses EXAMINE and BODY.PEEK; no write command; unread fl
   try {
     const catchup = catchupRead(connection), recent = recentRead(connection);
     const paged = await catchup.page({uidValidity:'777',afterUid:16,upperUid:17}); assert.equal(paged.messages[0].uid,17); assert.equal(paged.messages[0].read,false);
+    await assert.rejects(catchup.windowBody({uid:16,uidValidity:'777',window:paged.window}),{code:'CURSOR_REJECTED'});
     const fetched = await catchup.windowBody({uid:17,uidValidity:'777',window:paged.window}); assert.match(fetched.text,/Wire fixture body/); assert.equal(fetched.read,false); assert.equal(fetched.readStatePreserved,true);
     assert.equal(fetched.bodyBytes,65536);assert.equal(fetched.text.length,10000);assert.equal(fetched.bodyMayBeTruncated,true);
     const start=commands.length;
