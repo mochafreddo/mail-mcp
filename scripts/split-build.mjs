@@ -1,5 +1,5 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
-import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open } from 'node:fs/promises';
+import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open,rm } from 'node:fs/promises';
 import { constants,existsSync,readFileSync,realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -54,10 +54,37 @@ async function assertSourceClosure(root,files){
   }finally{await input.close();}
  }
 }
-async function payload(project,target,files,names,sourceProject=project){if(existsSync(target))throw Error('NO_OVERWRITE');
+async function withBuildOutput(target,build){
+ const parent=path.dirname(target);
+ await mkdir(parent,{recursive:true});
+ // The native stage check uses the canonical path, including on macOS /var and /tmp.
+ const output=path.join(await realpath(parent),path.basename(target));
+ try{await mkdir(output);}catch(error){
+  if(error.code==='EEXIST')throw Error('NO_OVERWRITE');
+  throw error;
+ }
+ const owner=await lstat(output);
+ if(!owner.isDirectory())throw Error('BUILD_OUTPUT_CHANGED');
+ try{
+  return await build(output);
+ }catch(error){
+  try{
+   const current=await lstat(output).catch(checkError=>{
+    if(checkError.code!=='ENOENT')throw checkError;
+   });
+   if(current){
+    if(!current.isDirectory()||current.dev!==owner.dev||current.ino!==owner.ino||current.birthtimeMs!==owner.birthtimeMs)throw Error('BUILD_OUTPUT_CHANGED');
+    await rm(output,{recursive:true});
+   }
+  }catch(cleanupError){
+   throw new AggregateError([error,cleanupError],`BUILD_CLEANUP_FAILED: ${error.message}`);
+  }
+  throw error;
+ }
+}
+async function payload(project,target,files,names,sourceProject=project){
  const packages=assertLockedProduction(project,installedClosure(project,names));
  await assertSourceClosure(sourceProject+'/src',files);
- await mkdir(target,{recursive:true});
  for(const n of files)await copyTree(sourceProject+'/src/'+n,target+'/src/'+n);
  const declared=JSON.parse(await readFile(project+'/package.json','utf8')).dependencies;const deps={};for(const n of names)deps[n]=declared[n];
  await writeFile(target+'/package.json',JSON.stringify({name:'mail-fixed-split',version:SPLIT_VERSION,private:true,type:'module',dependencies:deps},null,2)+'\n');
@@ -65,11 +92,10 @@ async function payload(project,target,files,names,sourceProject=project){if(exis
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
  await assertSourceClosure(target+'/src',files);
 }
-export async function buildBackend(project,target){
+async function writeBackend(project,target){
  const config=validateRuntimeConfig(JSON.parse(await readFile(process.env.MAIL_MCP_BUILD_CONFIG || project+'/config/example.json','utf8')));
  await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text']);
  await writeFile(target+'/payload/runtime-config.json',JSON.stringify(config,null,2)+'\n');
- target=await realpath(target); // macOS /tmp and /var aliases must match the native symlink guard.
  const files=await fingerprints(target+'/payload');const indexed=Object.fromEntries(Object.entries(files).map(([k,v])=>['payload/'+k,v]));
  const manifest=JSON.stringify({version:SPLIT_VERSION,files:indexed},null,2)+'\n';await writeFile(target+'/manifest.json',manifest);
  const source=await readFile(project+'/native/FixedBackendBridge.swift','utf8');
@@ -83,7 +109,15 @@ export async function buildBackend(project,target){
  const gate=spawnSync(target+'/MailMcpBridge',[config.accountId],{encoding:'utf8'});if(gate.status!==1||gate.stderr!=='INSTALLATION_NOT_APPROVED\n')throw Error('STAGE_GATE_FAILED');
  return {manifestSha256:sha(manifest),helperSha256:sha(await readFile(target+'/MailMcpBridge')),fileCount:Object.keys(indexed).length};
 }
-export async function buildWorkflow(project,target,{sourceProject=project}={}){await payload(project,target,WORKFLOW_FILES,['@modelcontextprotocol/sdk','zod'],sourceProject);return {files:await fingerprints(target)};}
+export async function buildBackend(project,target){
+ return withBuildOutput(target,output=>writeBackend(project,output));
+}
+export async function buildWorkflow(project,target,{sourceProject=project}={}){
+ return withBuildOutput(target,async output=>{
+  await payload(project,output,WORKFLOW_FILES,['@modelcontextprotocol/sdk','zod'],sourceProject);
+  return {files:await fingerprints(output)};
+ });
+}
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const project=process.cwd(),mode=process.argv[2];if(!['backend','workflow'].includes(mode)||process.argv.length!==3)throw Error('BUILD_ARGUMENT_REJECTED');
  const target=project+'/split-stage/'+(mode==='backend'?'backend-'+SPLIT_VERSION:'workflow-'+SPLIT_VERSION);

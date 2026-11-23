@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import { mkdtemp,mkdir,copyFile,readFile,writeFile,rm,symlink } from 'node:fs/promises';import { existsSync } from 'node:fs';
+import { mkdtemp,mkdir,copyFile,readFile,writeFile,rm,symlink,readlink,readdir,lstat,realpath,rename } from 'node:fs/promises';import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';import os from 'node:os';import { createHash } from 'node:crypto';import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildBackend,buildWorkflow,fingerprints,WORKFLOW_FILES } from '../scripts/split-build.mjs';
@@ -100,6 +101,107 @@ test('workflow-only update changes workflow bytes but leaves frozen helper, sign
   const gate=spawnSync(backend+'/MailMcpBridge',[account],{encoding:'utf8'});assert.equal(gate.stderr,'INSTALLATION_NOT_APPROVED\n');
   assert.equal(built.helperSha256,before.MailMcpBridge);
  }finally{await rm(tmp,{recursive:true,force:true});}
+});
+
+test('split builds refuse existing output paths without changing them',async()=>{
+ const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-'));
+ try{
+  for(const build of [buildBackend,buildWorkflow]){
+   const target=path.join(tmp,build.name);
+   const empty=target+'-empty',link=target+'-link',missing=target+'-missing';
+   await mkdir(target);
+   await mkdir(empty);
+   await symlink(missing,link);
+   const manifest=path.join(target,'manifest.json');
+   await writeFile(manifest,'preexisting manifest');
+   await assert.rejects(build(project,target),{message:'NO_OVERWRITE'});
+   await assert.rejects(build(project,empty),{message:'NO_OVERWRITE'});
+   await assert.rejects(build(project,link),{message:'NO_OVERWRITE'});
+   assert.equal(await readFile(manifest,'utf8'),'preexisting manifest');
+   assert.deepEqual(await readdir(target),['manifest.json']);
+   assert.deepEqual(await readdir(empty),[]);
+   assert.equal(await readlink(link),missing);
+  }
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+
+test('split builds leave one complete output when two calls target the same path',async t=>{
+ const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-'));
+ try{
+  for(const build of [buildBackend,buildWorkflow]){
+   await t.test(build.name,async ()=>{
+    const target=path.join(tmp,build.name);
+    const [first,second]=await Promise.allSettled([build(project,target),build(project,target)]);
+    const [winner,loser]=first.status==='fulfilled'?[first,second]:[second,first];
+    assert.equal(winner.status,'fulfilled',winner.reason);
+    assert.equal(loser.status,'rejected');
+    assert.equal(loser.reason.message,'NO_OVERWRITE');
+    if(build===buildBackend){
+     const result=spawnSync(path.join(target,'MailMcpBridge'),['--verify-stage'],{encoding:'utf8'});
+     assert.equal(result.status,0,result.stderr);
+     assert.equal(result.stdout,'RELEASE_INTEGRITY_OK\n');
+    }else{
+     assert.deepEqual(await fingerprints(target),winner.value.files);
+    }
+   });
+  }
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+
+test('split builds can retry the same output after a write-time failure',async t=>{
+ const project=process.cwd(),tmp=await realpath(await mkdtemp(path.join(project,'.split-boundary-')));
+ try{
+  for(const build of [buildBackend,buildWorkflow]){
+   await t.test(build.name,async t=>{
+    const target=path.join(tmp,build.name);
+    const [operation,source,alreadyWritten]=build===buildBackend
+     ? ['readFile',path.join(project,'native/FixedBackendBridge.swift'),path.join(target,'manifest.json')]
+     : ['copyFile',path.join(project,'src/backend-request.js'),path.join(target,'src/backend-client.js')];
+    const original=fs[operation];
+    t.mock.method(fs,operation,async (file,...args)=>{
+     if(file!==source)return original(file,...args);
+     assert.ok(await lstat(alreadyWritten));
+     throw Error('synthetic late build failure');
+    });
+    syncBuiltinESMExports();
+    try{
+     await assert.rejects(build(project,target),{message:'synthetic late build failure'});
+    }finally{
+     t.mock.restoreAll();
+     syncBuiltinESMExports();
+    }
+    await assert.rejects(lstat(target),{code:'ENOENT'});
+    await build(project,target);
+    assert.ok((await lstat(target)).isDirectory());
+   });
+  }
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+
+test('a failed split build preserves a replacement output directory',async t=>{
+ const project=process.cwd(),tmp=await realpath(await mkdtemp(path.join(project,'.split-boundary-')));
+ const target=path.join(tmp,'workflow'),displaced=path.join(tmp,'displaced');
+ const copy=fs.copyFile;
+ try{
+  t.mock.method(fs,'copyFile',async (source,destination,...args)=>{
+   if(destination!==path.join(target,'src/backend-request.js'))return copy(source,destination,...args);
+   await rename(target,displaced);
+   await mkdir(target);
+   await writeFile(path.join(target,'keep'),'replacement');
+   throw Error('synthetic displaced output');
+  });
+  syncBuiltinESMExports();
+  await assert.rejects(buildWorkflow(project,target),error=>{
+   assert.ok(error instanceof AggregateError);
+   assert.deepEqual(error.errors.map(item=>item.message),['synthetic displaced output','BUILD_OUTPUT_CHANGED']);
+   return true;
+  });
+  assert.equal(await readFile(path.join(target,'keep'),'utf8'),'replacement');
+ }finally{
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  await rm(tmp,{recursive:true,force:true});
+ }
 });
 
 test('failed package lookup leaves no target behind, so a rerun is not blocked',async()=>{
