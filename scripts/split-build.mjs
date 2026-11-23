@@ -1,6 +1,6 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
-import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod } from 'node:fs/promises';
-import { existsSync,readFileSync,realpathSync } from 'node:fs';
+import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open } from 'node:fs/promises';
+import { constants,existsSync,readFileSync,realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -26,15 +26,45 @@ function assertLockedProduction(project,packages){
  const listed=spawnSync('pnpm',['ls','--prod','--depth','Infinity','--parseable'],{cwd:project,encoding:'utf8',env:{...process.env,PATH}});if(listed.status!==0)throw Error('LOCK_LIST_FAILED');
  const production=new Set(listed.stdout.split('\n').map(l=>path.relative(project,l)));for(const k of packages)if(!production.has(k))throw Error('DEV_PACKAGE_REJECTED');
  return packages;}
+async function assertSourceClosure(root,files){
+ const sourceRoot=path.resolve(root);
+ const declared=new Set(files.map(n=>path.resolve(sourceRoot,n)));
+ const checkedDirectories=new Set();
+ for(const name of files){
+  let directory=sourceRoot;
+  for(const part of ['.',...name.split('/').slice(0,-1)]){
+   directory=path.join(directory,part);
+   if(checkedDirectories.has(directory))continue;
+   const stat=await lstat(directory);
+   if(stat.isSymbolicLink())throw Error('BUILD_SYMLINK_REJECTED');
+   if(!stat.isDirectory())throw Error('BUILD_FILE_REJECTED');
+   checkedDirectories.add(directory);
+  }
+  const file=path.resolve(sourceRoot,name);
+  const stat=await lstat(file);
+  if(stat.isSymbolicLink())throw Error('BUILD_SYMLINK_REJECTED');
+  if(!stat.isFile())throw Error('BUILD_FILE_REJECTED');
+  const input=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   if(!(await input.stat()).isFile())throw Error('BUILD_FILE_REJECTED');
+   const source=await input.readFile('utf8');
+   for(const [,specifier] of source.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g)){
+    if(!declared.has(path.resolve(path.dirname(file),specifier)))throw Error('SOURCE_CLOSURE_REJECTED');
+   }
+  }finally{await input.close();}
+ }
+}
 async function payload(project,target,files,names,sourceProject=project){if(existsSync(target))throw Error('NO_OVERWRITE');
- const packages=assertLockedProduction(project,installedClosure(project,names));await mkdir(target,{recursive:true});
+ const packages=assertLockedProduction(project,installedClosure(project,names));
+ await assertSourceClosure(sourceProject+'/src',files);
+ await mkdir(target,{recursive:true});
  for(const n of files)await copyTree(sourceProject+'/src/'+n,target+'/src/'+n);
  const declared=JSON.parse(await readFile(project+'/package.json','utf8')).dependencies;const deps={};for(const n of names)deps[n]=declared[n];
  await writeFile(target+'/package.json',JSON.stringify({name:'mail-fixed-split',version:SPLIT_VERSION,private:true,type:'module',dependencies:deps},null,2)+'\n');
  for(const k of packages)await copyTree(project+'/'+k,target+'/'+k);
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
- // Relative imports cannot escape the explicitly selected source closure.
- for(const n of files){const source=await readFile(target+'/src/'+n,'utf8');for(const m of source.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)['"](\.[^'"]+)['"]/g)){const resolved=path.resolve(target+'/src',path.dirname(n),m[1]);if(!resolved.startsWith(path.resolve(target+'/src')+'/')||!existsSync(resolved))throw Error('SOURCE_CLOSURE_REJECTED');}}
+ // Check the staged bytes in case the source changed after preflight.
+ await assertSourceClosure(target+'/src',files);
 }
 export async function buildBackend(project,target){
  const config=validateRuntimeConfig(JSON.parse(await readFile(process.env.MAIL_MCP_BUILD_CONFIG || project+'/config/example.json','utf8')));

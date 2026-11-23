@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import { mkdtemp,mkdir,copyFile,readFile,writeFile,rm } from 'node:fs/promises';import { existsSync } from 'node:fs';
+import { mkdtemp,mkdir,copyFile,readFile,writeFile,rm,symlink } from 'node:fs/promises';import { existsSync } from 'node:fs';
 import path from 'node:path';import os from 'node:os';import { createHash } from 'node:crypto';import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildBackend,buildWorkflow,fingerprints,WORKFLOW_FILES } from '../scripts/split-build.mjs';
@@ -83,12 +83,29 @@ test('failed package lookup leaves no target behind, so a rerun is not blocked',
  try{await assert.rejects(buildWorkflow(process.cwd(),tmp+'/target'),{message:'LOCK_LIST_FAILED'});assert.equal(existsSync(tmp+'/target'),false);}
  finally{process.env.PATH=PATH;await rm(tmp,{recursive:true,force:true});}
 });
-test('build closure rejects a dynamic relative import outside the declared workflow payload',async()=>{
+test('undeclared workflow import leaves no output and allows a retry at the same path',async()=>{
  const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-')),source=tmp+'/source';
+ const target=tmp+'/workflow',entry='/src/backend-request.js';
  try{
  for(const n of WORKFLOW_FILES){await mkdir(path.dirname(source+'/src/'+n),{recursive:true});await copyFile(project+'/src/'+n,source+'/src/'+n);}
- await writeFile(source+'/src/backend-request.js',"await import('./not-in-declared-payload.js');\n");
- await assert.rejects(buildWorkflow(project,tmp+'/rejected',{sourceProject:source}),{message:'SOURCE_CLOSURE_REJECTED'});
+ await writeFile(source+'/src/not-in-declared-payload.js','export {};\n');
+ await writeFile(source+entry,"await import('./not-in-declared-payload.js');\n");
+ await assert.rejects(buildWorkflow(project,target,{sourceProject:source}),{message:'SOURCE_CLOSURE_REJECTED'});
+ assert.equal(existsSync(target),false);
+ await copyFile(project+entry,source+entry);
+ await buildWorkflow(project,target,{sourceProject:source});
+ assert.equal(existsSync(target+entry),true);
+ }finally{await rm(tmp,{recursive:true,force:true});}
+});
+test('workflow preflight refuses a symlinked source directory before creating output',async()=>{
+ const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-'));
+ const source=tmp+'/source',target=tmp+'/workflow';
+ try{
+  await mkdir(source+'/src',{recursive:true});
+  for(const n of WORKFLOW_FILES.filter(n=>!n.includes('/')))await copyFile(project+'/src/'+n,source+'/src/'+n);
+  await symlink(project+'/src/typed',source+'/src/typed','dir');
+  await assert.rejects(buildWorkflow(project,target,{sourceProject:source}),{message:'BUILD_SYMLINK_REJECTED'});
+  assert.equal(existsSync(target),false);
  }finally{await rm(tmp,{recursive:true,force:true});}
 });
 test('pnpm-lock.yaml stays a single YAML document so the GitHub dependency graph reads it',async()=>{
