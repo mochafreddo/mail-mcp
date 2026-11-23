@@ -26,8 +26,6 @@ export function inspectState(bytes:Buffer,config:RuntimeConfig,expectedSha256:st
  if(sha(bytes)!==expectedSha256)throw Error('SOURCE_CHANGED');
  let state:MailboxState;try{state=createStateSchema(config).parse(JSON.parse(bytes.toString('utf8')));}catch{throw Error('STATE_REJECTED');}
  if(!state.cursor)throw Error('EXPLICIT_START_REQUIRED');
- if(new Set(state.accepted.map(r=>r.deliveryId)).size!==state.accepted.length||new Set(state.delivered).size!==state.delivered.length)throw Error('STATE_REJECTED');
- if(state.pending&&state.pending.deliveryId!==sha(JSON.stringify([state.account,state.cursor.uidValidity,state.pending.uid])))throw Error('STATE_REJECTED');
  return state;
 }
 function verifyLineage(baseline:MailboxState,current:MailboxState){

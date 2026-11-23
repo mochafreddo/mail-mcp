@@ -23,9 +23,21 @@ test('migration copies complete ID-only v2 bytes once, preserving checkpoint, pe
 test('ready pending also preserves exact deliveryId and all fields',()=>setup(async f=>{const b=Buffer.from(JSON.stringify(state(f.config,'ready')));await writeFile(f.source,b);await transferState({...f.request,sourceSha256:sha(b)},f.config);assert.deepEqual(await readFile(f.target),b);}));
 test('wrong hash/account/UIDVALIDITY/boundary/content/uninitialized source never publishes a target',()=>setup(async f=>{
  await assert.rejects(transferState({...f.request,sourceSha256:'0'.repeat(64)},f.config),{message:'SOURCE_CHANGED'});
- for(const bad of [{...f.original,account:'other'},{...f.original,cursor:{...f.original.cursor,uidValidity:'888'}},{...f.original,startBoundary:fixture.startBoundary},{...f.original,body:'synthetic'},{...f.original,cursor:null,pending:null},{...f.original,pending:{...f.original.pending,deliveryId:'f'.repeat(64)}}]){
+ for(const bad of [{...f.original,account:'other'},{...f.original,cursor:{...f.original.cursor,uidValidity:'888'}},{...f.original,startBoundary:fixture.startBoundary},{...f.original,body:'synthetic'},{...f.original,cursor:null,pending:null}]){
  const b=Buffer.from(JSON.stringify(bad));await writeFile(f.source,b);await assert.rejects(transferState({...f.request,sourceSha256:sha(b)},f.config));assert.equal(existsSync(f.target),false);
  }
+}));
+test('malformed v2 delivery bookkeeping is rejected before publishing a target',t=>setup(async f=>{
+ const cases=[
+  ['duplicate delivered entry',{...f.original,delivered:[...f.original.delivered,f.original.delivered[0]]}],
+  ['duplicate accepted delivery ID',{...f.original,accepted:[...f.original.accepted,{...f.original.accepted[0],acceptanceRefHash:'e'.repeat(64)}]}],
+  ['wrong pending delivery ID',{...f.original,pending:{...f.original.pending,deliveryId:'f'.repeat(64)}}]
+ ];
+ for(const [name,state] of cases)await t.test(name,async()=>{
+  const bytes=Buffer.from(JSON.stringify(state));await writeFile(f.source,bytes);
+  await assert.rejects(transferState({...f.request,sourceSha256:sha(bytes)},f.config),{message:'STATE_REJECTED'});
+  assert.equal(existsSync(f.target),false);
+ });
 }));
 test('different target, existing advanced target, symlink and active lock all reject without overwrite',()=>setup(async f=>{
  await assert.rejects(transferState({...f.request,target:f.dir+'/wrong.json'},f.config),{message:'TRANSFER_TARGET_REJECTED'});
