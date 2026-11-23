@@ -4,7 +4,6 @@ const safe=new Set(['CONFIG_REQUIRED','CONFIG_REJECTED','MIGRATION_REQUIRED','MC
 try{
   let input='';for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>4096)throw Error('INPUT_REJECTED');}
   const request=workflowRequest.parse(JSON.parse(input));
-  const status=request.action==='next'?await workflow({action:'status'}):null;
-  const result=request.action==='next'&&status.status==='READY'?await withCatchupAdapter(mail=>workflow(request,{mail})):await workflow(request);
+  const result=request.action==='next'?await withCatchupAdapter(mail=>workflow(request,{mail})):await workflow(request);
   process.stdout.write(JSON.stringify(result)+'\n');
 }catch(error){process.stdout.write(JSON.stringify({error:error?.message==='RECEIVED_DATE_REQUIRED'?'RECEIVED_DATE_REQUIRED':safe.has(error?.message)?error.message:'INPUT_OR_RUNTIME_REJECTED'})+'\n');process.exitCode=1;}

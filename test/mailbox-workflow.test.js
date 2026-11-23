@@ -160,15 +160,16 @@ test('metadata-only delivery still fails if the Seen flag changes',()=>fixture(a
  } finally {connection.close();}
 }));
 
-test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
- for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {
-  await t.test(error,()=>fixture(async f=>{
-   const configFile=path.join(f.dir,'runtime.json');
-   const installRoot=path.join(f.dir,'backend');
-   const config=JSON.parse(await readFile(new URL('./fixtures/runtime-config.json',import.meta.url)));
-   await mkdir(installRoot);
-   await writeFile(configFile,JSON.stringify({...config,installRoot,statePath:f.file}),{mode:0o600});
-   const bridge=`#!${process.execPath}
+async function cliFixture(f,body) {
+ const configFile=path.join(f.dir,'runtime.json');
+ const installRoot=path.join(f.dir,'backend');
+ const launches=path.join(f.dir,'bridge-launches');
+ const config=JSON.parse(await readFile(new URL('./fixtures/runtime-config.json',import.meta.url)));
+ await mkdir(installRoot);
+ await writeFile(configFile,JSON.stringify({...config,installRoot,statePath:f.file}),{mode:0o600});
+ const bridge=`#!${process.execPath}
+import {appendFileSync} from 'node:fs';
+appendFileSync(${JSON.stringify(launches)},'started\\n');
 process.env.MAIL_MCP_CONFIG=${JSON.stringify(configFile)};
 const {syntheticInbox}=await import(${JSON.stringify(new URL('./fixtures/catchup-imap.mjs',import.meta.url).href)});
 const {catchupRead}=await import(${JSON.stringify(new URL('../src/catchup-read.js',import.meta.url).href)});
@@ -176,10 +177,19 @@ const {createFixedBackendServer}=await import(${JSON.stringify(new URL('../src/b
 const {StdioServerTransport}=await import(${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
 await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify(body)}}))).connect(new StdioServerTransport());
 `;
-   await writeFile(path.join(installRoot,'MailMcpBridge'),bridge,{mode:0o700});
-   const invoke=input=>spawnSync(process.execPath,['src/backend-request.js'],{
-    input:JSON.stringify(input),env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:configFile},encoding:'utf8',timeout:5000
-   });
+ await writeFile(path.join(installRoot,'MailMcpBridge'),bridge,{mode:0o700});
+ const invoke=(input,{entry='src/workflow-command.js',preload}={})=>spawnSync(
+  process.execPath,[...(preload?['--import',preload]:[]),entry],
+  {input:JSON.stringify(input),env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:configFile},encoding:'utf8',timeout:5000}
+ );
+ return {invoke,launches};
+}
+
+test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
+ for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {
+  await t.test(error,()=>fixture(async f=>{
+   const cli=await cliFixture(f,body);
+   const invoke=input=>cli.invoke(input,{entry:'src/backend-request.js'});
    const init=invoke({action:'init',uidValidity:'777',afterUid:0});
    assert.equal(init.status,0,init.stderr || init.stdout);
    const refused=invoke({action:'next'});
@@ -193,6 +203,51 @@ await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify
   }));
  }
 });
+
+test('monitor next returns its locked decision when not-sent reconciles the delivery concurrently',()=>fixture(async f=>{
+ const {invoke,launches}=await cliFixture(f,'missing-text');
+ const result=(input,options)=>{
+  const r=invoke(input,options);
+  assert.equal(r.status,0,r.error?.message || r.stderr || r.stdout);
+  return JSON.parse(r.stdout);
+ };
+ assert.equal(result({action:'init',uidValidity:'777',afterUid:0}).status,'INITIALIZED_EXPLICIT_BOUNDARY');
+ const first=result({action:'next'});
+ assert.equal(first.status,'MESSAGE_READY');
+ assert.equal(result({action:'reserve',deliveryId:first.deliveryId}).status,'SEND_RESERVED');
+
+ const preload=path.join(f.dir,'reconcile-at-unlock.mjs');
+ const reconcile={action:'not-sent',deliveryId:first.deliveryId,evidence:'definitive_rejection'};
+ await writeFile(preload,`
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
+
+const unlink=fs.unlink;
+fs.unlink=async (...args)=>{
+ await unlink(...args);
+ if (args[0]!==${JSON.stringify(f.file+'.lock')}) return;
+ fs.unlink=unlink;
+ syncBuiltinESMExports();
+ const r=spawnSync(process.execPath,['src/workflow-command.js'],{
+  input:${JSON.stringify(JSON.stringify(reconcile))},encoding:'utf8',timeout:5000
+ });
+ assert.equal(r.status,0,r.error?.message || r.stderr || r.stdout);
+ assert.equal(JSON.parse(r.stdout).status,'RETRY_READY_CONFIRMED_NOT_SENT');
+};
+syncBuiltinESMExports();
+`,{mode:0o600});
+
+ assert.deepEqual(result({action:'next'},{preload}),{
+  status:'DELIVERY_RECONCILIATION_REQUIRED',deliveryId:first.deliveryId
+ });
+ assert.equal(await readFile(launches,'utf8'),'started\n');
+ const retry=result({action:'next'});
+ assert.equal(retry.status,'MESSAGE_READY');
+ assert.equal(retry.deliveryId,first.deliveryId);
+ assert.equal(await readFile(launches,'utf8'),'started\nstarted\n');
+}));
 test('catch-up adapter passes the backend refusal code through',()=>served(createCatchupServer(backendMail({page:async()=>{throw Object.assign(Error('private detail'),{code:'STALE_UID'});}})),transport=>
  assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),{message:'STALE_UID'})));
 test('catch-up adapter rejects a page or body outside the backend output contract',async()=>{
