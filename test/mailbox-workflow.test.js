@@ -90,6 +90,29 @@ test('workflow returns the metadata-only body supplied by its adapter',()=>fixtu
  assert.deepEqual(next.body,body);
  assert.doesNotMatch(await readFile(f.file,'utf8'),/Synthetic subject|NO_TEXT_BODY/);
 }));
+test('monitor next rejects bodies without the pending UID and preserves the delivery for retry',async t=>{
+ const metadataOnly={text:null,bodyUnavailable:'NO_TEXT_BODY',readStatePreserved:true};
+ for(const [name,body] of [
+  ['text with a different UID',{uid:2,text:'synthetic',readStatePreserved:true}],
+  ['metadata only with a different UID',{...metadataOnly,uid:2}],
+  ['metadata only without a UID',metadataOnly]
+ ])await t.test(name,()=>fixture(async f=>{
+  await f.call({action:'init',uidValidity:'777',afterUid:0});
+  f.add(2);
+  const first=await f.call({action:'next'});
+  assert.equal(first.status,'MESSAGE_READY');
+  assert.equal(first.body.uid,1);
+  const previous=await readFile(f.file);
+  const readBody=f.mail.windowBody;
+  f.mail.windowBody=async()=>body;
+
+  await assert.rejects(f.call({action:'next'}),{message:'OUTPUT_REJECTED'});
+  assert.deepEqual(await readFile(f.file),previous);
+
+  f.mail.windowBody=readBody;
+  assert.deepEqual(await f.call({action:'next'}),first);
+ }));
+});
 test('monitor resumes a pending message without usable text and advances after acceptance',async t=>{
  for(const body of ['missing-text','unsupported-mime']) await t.test(body,()=>fixture(async f=>{
   await f.call({action:'init',uidValidity:'777',afterUid:0});
