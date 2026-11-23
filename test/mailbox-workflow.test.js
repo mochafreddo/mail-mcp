@@ -224,6 +224,78 @@ test('sparse UID gaps checkpoint in bounded pages; later arrivals wait for next 
  for(let uid=401;uid<=405;uid++){const next=await f.call({action:'next'});assert.equal(next.body.uid,uid);await f.call({action:'skip',deliveryId:next.deliveryId});}
  assert.equal((await f.call({action:'next'})).body.uid,406);
 }));
+test('rejects a changed upper UID in an active snapshot and keeps the previous page',async t=>{
+ for(const upperUid of [404,406]){
+  await t.test(`reported upper UID ${upperUid}`,()=>fixture(async f=>{
+   await f.call({action:'init',uidValidity:'777',afterUid:0});
+   f.add(405);
+   const page=f.mail.page;
+   let previous;
+   f.mail.page=async(cursor,options)=>{
+    const result=await page(cursor,options);
+    result.messages=[];
+    if(cursor.afterUid===200){
+     previous=await readFile(f.file,'utf8');
+     result.nextCursor.upperUid=upperUid;
+    }
+    return result;
+   };
+
+   await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
+   assert.equal(JSON.parse(previous).cursor.afterUid,200);
+   assert.equal(JSON.parse(previous).cursor.upperUid,405);
+   assert.equal(await readFile(f.file,'utf8'),previous);
+  }));
+ }
+});
+test('rejects a page whose hasMore disagrees with its cursor before saving',async t=>{
+ for(const [end,hasMore] of [[1,false],[2,true]]){
+  await t.test(`page ends at ${end} of 2 with hasMore=${hasMore}`,()=>fixture(async f=>{
+   await f.call({action:'init',uidValidity:'777',afterUid:0});
+   f.add(2);
+   const before=await readFile(f.file,'utf8');
+   const page=f.mail.page;
+   f.mail.page=async(cursor,options)=>{
+    const result=await page(cursor,options);
+    if(cursor.afterUid===0){
+     result.window.upperUid=end;
+     result.nextCursor.afterUid=end;
+     result.hasMore=hasMore;
+     result.messages=end===1?result.messages.slice(0,1):[];
+    }
+    return result;
+   };
+
+   await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
+   assert.equal(await readFile(f.file,'utf8'),before);
+  }));
+ }
+});
+test('rejects an unfinished page without cursor progress',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(2);
+ const before=await readFile(f.file,'utf8');
+ const page=f.mail.page;
+ f.mail.page=async(cursor,options)=>{
+  const result=await page(cursor,options);
+  result.window.upperUid=cursor.afterUid;
+  result.nextCursor.afterUid=cursor.afterUid;
+  result.messages=[];
+  result.hasMore=true;
+  return result;
+ };
+
+ await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
+ assert.equal(f.calls.length,1);
+ assert.equal(await readFile(f.file,'utf8'),before);
+}));
+test('accepts an empty completed snapshot without moving the cursor',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ assert.deepEqual(await f.call({action:'next'}),{
+  status:'CAUGHT_UP',
+  cursor:{uidValidity:'777',afterUid:0,upperUid:0}
+ });
+}));
 test('schema rejects stored content and foreign account',()=>{
  assert.equal(mailboxStateSchema.safeParse({...initialMailboxState(),body:'private'}).success,false);
  assert.equal(mailboxStateSchema.safeParse({...initialMailboxState(),account:'other'}).success,false);
