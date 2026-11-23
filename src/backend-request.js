@@ -1,1 +1,1 @@
-try{await import('./workflow-command.js');}catch(e){const code=['CONFIG_REQUIRED','CONFIG_REJECTED'].includes(e?.message)?e.message:'INPUT_OR_RUNTIME_REJECTED';process.stdout.write(JSON.stringify({error:code})+'\n');process.exitCode=1;}
+import './workflow-command.js';

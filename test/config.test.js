@@ -32,8 +32,13 @@ test('missing, symlinked or writable config never starts a backend or creates a 
  await writeFile(dir+'/writable.json',JSON.stringify(cfg),{mode:0o666});
  // umask may remove write bits, so explicitly set the forbidden permission.
  const {chmod}=await import('node:fs/promises');await chmod(dir+'/writable.json',0o666);assert.throws(()=>readRuntimeConfig({MAIL_MCP_CONFIG:dir+'/writable.json'}));
- for(const env of [{PATH:'/usr/bin:/bin'},{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:dir+'/missing.json'}]){
-  const r=spawnSync(process.execPath,['src/backend-request.js'],{input:'{"action":"next"}',env,encoding:'utf8'});assert.notEqual(r.status,0);assert.match(r.stdout,/CONFIG_REQUIRED|CONFIG_REJECTED/);assert.equal(r.stderr,'');
+ for(const entry of ['src/workflow-command.js','src/backend-request.js']){
+  for(const [configEnv,error] of [[{},'CONFIG_REQUIRED'],[{MAIL_MCP_CONFIG:dir+'/missing.json'},'CONFIG_REJECTED']]){
+   const r=spawnSync(process.execPath,[entry],{input:'{"action":"next"}',env:{PATH:'/usr/bin:/bin',...configEnv},encoding:'utf8'});
+   assert.equal(r.stdout,JSON.stringify({error})+'\n',entry);
+   assert.equal(r.status,1,entry);
+   assert.equal(r.stderr,'',entry);
+  }
  }
  for(const action of [{action:'next'},{action:'init',uidValidity:'777',afterUid:0}]){
   const r=spawnSync(process.execPath,['src/backend-request.js'],{input:JSON.stringify(action),encoding:'utf8',env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:file}});assert.equal(JSON.parse(r.stdout).error,'MIGRATION_REQUIRED');assert.notEqual(r.status,0);
