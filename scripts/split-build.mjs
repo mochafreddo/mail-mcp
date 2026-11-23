@@ -63,7 +63,6 @@ async function payload(project,target,files,names,sourceProject=project){if(exis
  await writeFile(target+'/package.json',JSON.stringify({name:'mail-fixed-split',version:SPLIT_VERSION,private:true,type:'module',dependencies:deps},null,2)+'\n');
  for(const k of packages)await copyTree(project+'/'+k,target+'/'+k);
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
- // Check the staged bytes in case the source changed after preflight.
  await assertSourceClosure(target+'/src',files);
 }
 export async function buildBackend(project,target){
