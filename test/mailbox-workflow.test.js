@@ -160,7 +160,7 @@ test('metadata-only delivery still fails if the Seen flag changes',()=>fixture(a
  } finally {connection.close();}
 }));
 
-async function cliFixture(f,body) {
+async function cliFixture(f,body,entry='src/workflow-command.js') {
  const configFile=path.join(f.dir,'runtime.json');
  const installRoot=path.join(f.dir,'backend');
  const launches=path.join(f.dir,'bridge-launches');
@@ -178,7 +178,7 @@ const {StdioServerTransport}=await import(${JSON.stringify(import.meta.resolve('
 await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify(body)}}))).connect(new StdioServerTransport());
 `;
  await writeFile(path.join(installRoot,'MailMcpBridge'),bridge,{mode:0o700});
- const invoke=(input,{entry='src/workflow-command.js',preload}={})=>spawnSync(
+ const invoke=(input,preload)=>spawnSync(
   process.execPath,[...(preload?['--import',preload]:[]),entry],
   {input:JSON.stringify(input),env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:configFile},encoding:'utf8',timeout:5000}
  );
@@ -188,8 +188,7 @@ await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify
 test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
  for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {
   await t.test(error,()=>fixture(async f=>{
-   const cli=await cliFixture(f,body);
-   const invoke=input=>cli.invoke(input,{entry:'src/backend-request.js'});
+   const {invoke}=await cliFixture(f,body,'src/backend-request.js');
    const init=invoke({action:'init',uidValidity:'777',afterUid:0});
    assert.equal(init.status,0,init.stderr || init.stdout);
    const refused=invoke({action:'next'});
@@ -206,8 +205,8 @@ test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries
 
 test('monitor next returns its locked decision when not-sent reconciles the delivery concurrently',()=>fixture(async f=>{
  const {invoke,launches}=await cliFixture(f,'missing-text');
- const result=(input,options)=>{
-  const r=invoke(input,options);
+ const result=(input,preload)=>{
+  const r=invoke(input,preload);
   assert.equal(r.status,0,r.error?.message || r.stderr || r.stdout);
   return JSON.parse(r.stdout);
  };
@@ -239,7 +238,7 @@ fs.unlink=async (...args)=>{
 syncBuiltinESMExports();
 `,{mode:0o600});
 
- assert.deepEqual(result({action:'next'},{preload}),{
+ assert.deepEqual(result({action:'next'},preload),{
   status:'DELIVERY_RECONCILIATION_REQUIRED',deliveryId:first.deliveryId
  });
  assert.equal(await readFile(launches,'utf8'),'started\n');
