@@ -73,7 +73,7 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
       if(result.nextCursor.uidValidity!==state.cursor.uidValidity||
          result.window.uidValidity!==state.cursor.uidValidity||result.window.afterUid!==state.cursor.afterUid||
          !isBoundedUidWindow(result.window)||result.nextCursor.afterUid!==result.window.upperUid||
-         result.nextCursor.afterUid<state.cursor.afterUid||rows.length>PAGE_UID_SPAN||
+         rows.length>PAGE_UID_SPAN||
          rows.some((m,i)=>!uidInWindow(m.uid,result.window)||(i&&m.uid<=rows[i-1].uid)))throw Error('CURSOR_REJECTED');
       const {afterUid,upperUid}=result.nextCursor;
       if(!refreshSnapshot&&upperUid!==state.cursor.upperUid)throw Error('CURSOR_REJECTED');

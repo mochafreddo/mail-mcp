@@ -42,6 +42,7 @@ test('fixed backend accepts the upper UID and rejects rows outside a 200-positio
    assert.equal(result.isError,true);
    assert.deepEqual(JSON.parse(result.content[0].text),{error:'REQUEST_OR_OUTPUT_REJECTED'});
   }
+  uid=301;
   const search=subject=>c.callTool({name:'mail_search',arguments:{account,window:span,filters:{subject}}});
   const filtered=await search('no match');
   assert.equal(filtered.isError,undefined);
