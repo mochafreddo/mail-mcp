@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { ImapFlow } from 'imapflow';
 import { openInboxConnection } from '../src/inbox-connection.js';
-import { catchupRead, TEXT_BODY_BYTES } from '../src/catchup-read.js';
+import { catchupRead } from '../src/catchup-read.js';
+import { TEXT_BODY_BYTES } from '../src/mail.js';
 import { recentRead } from '../src/recent-read.js';
 
 // Test-only loopback transport, synthetic credentials and synthetic mail.

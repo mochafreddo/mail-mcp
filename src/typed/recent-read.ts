@@ -1,7 +1,6 @@
 import type {SearchObject} from 'imapflow';
-import { MailError, summary, schemas } from './mail.ts';
+import { MailError, readTextBody, summary, schemas } from './mail.ts';
 import type { InboxConnection } from './inbox-connection.ts';
-import { readTextBody } from './catchup-read.ts';
 
 export function recentRead(connection:Pick<InboxConnection,'read'>) {
  async function latest(limit=3) {

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { openInboxConnection } from '../src/inbox-connection.js';
 import { recentRead } from '../src/recent-read.js';
-import { readTextBody, textPart, TEXT_BODY_BYTES } from '../src/catchup-read.js';
+import { readTextBody, textPart, TEXT_BODY_BYTES } from '../src/mail.js';
 
 function fixture({changed=false,empty=false,noText=false}={}) {
   const calls=[]; const c=new EventEmitter();
