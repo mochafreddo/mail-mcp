@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm,stat,readdir,symlink} from 'node:fs/promises';
+import fs,{mkdtemp,readFile,writeFile,rm,stat,readdir,symlink} from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import {existsSync} from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';import {spawnSync} from 'node:child_process';
 import {inspectState,transferState,recoverTransferLocks} from '../src/typed/state-transfer.ts';
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
@@ -50,6 +51,53 @@ test('different target, existing advanced target, symlink and active lock all re
  await writeFile(f.target,'synthetic-existing');await assert.rejects(transferState(f.request,f.config),{message:'TARGET_EXISTS'});assert.equal(await readFile(f.target,'utf8'),'synthetic-existing');await rm(f.target);
  await symlink(f.source,f.target);await assert.rejects(transferState(f.request,f.config));assert.deepEqual(await readFile(f.source),f.bytes);await rm(f.target);
  await writeFile(f.source+'.lock','runtime-owned');await assert.rejects(transferState(f.request,f.config),{message:'STATE_LOCKED'});assert.equal(await readFile(f.source+'.lock','utf8'),'runtime-owned');
+}));
+test('failed transfer lock write releases both acquired locks and permits retry',t=>setup(async f=>{
+ const open=fs.open;
+ const secondLock=[f.source,f.target].sort()[1]+'.lock';
+ t.mock.method(fs,'open',async (file,...options)=>{
+  const handle=await open(file,...options);
+  if(file===secondLock&&options[0]==='wx'){
+   t.mock.method(handle,'writeFile',async()=>{throw Error('LOCK_WRITE_FAILED');});
+  }
+  return handle;
+ });
+ syncBuiltinESMExports();
+ try{
+  await assert.rejects(transferState(f.request,f.config),{message:'STATE_LOCKED'});
+ }finally{
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+ }
+ assert.deepEqual(await readFile(f.source),f.bytes);
+ assert.deepEqual(await readdir(f.dir),[path.basename(f.source)]);
+ assert.equal((await transferState(f.request,f.config)).status,'COPIED');
+ assert.deepEqual(await readFile(f.target),f.bytes);
+}));
+test('transfer temporary file collision preserves the existing file and permits retry',t=>setup(async f=>{
+ const open=fs.open;
+ const existing=Buffer.from('synthetic existing temporary file');
+ let collision;
+ t.mock.method(fs,'open',async (file,...options)=>{
+  if(file.startsWith(f.target+'.')&&file.endsWith('.tmp')&&options[0]==='wx'){
+   collision=file;
+   await writeFile(collision,existing,{flag:'wx'});
+  }
+  return open(file,...options);
+ });
+ syncBuiltinESMExports();
+ try{
+  await assert.rejects(transferState(f.request,f.config),{code:'EEXIST'});
+ }finally{
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+ }
+ assert.deepEqual(await readFile(collision),existing);
+ assert.deepEqual(await readFile(f.source),f.bytes);
+ assert.deepEqual((await readdir(f.dir)).sort(),[path.basename(collision),path.basename(f.source)].sort());
+ assert.equal((await transferState(f.request,f.config)).status,'COPIED');
+ assert.deepEqual(await readFile(f.target),f.bytes);
+ assert.deepEqual(await readFile(collision),existing);
 }));
 test('interruption before and after atomic publication supports safe restart without reset',()=>setup(async f=>{
  await assert.rejects(transferState(f.request,f.config,{beforePublish:async()=>{throw Error('synthetic interruption');}}));assert.equal(existsSync(f.target),false);assert.deepEqual(await readFile(f.source),f.bytes);

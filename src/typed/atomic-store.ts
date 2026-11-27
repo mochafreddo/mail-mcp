@@ -21,9 +21,10 @@ export async function withStateStore<R,S>(action:(state:S,save:Save<S>)=>Promise
     const save:Save<S>=async value=>{
       const encoded=JSON.stringify(schema.parse(value));const temp=file+'.'+randomUUID()+'.tmp';
       const output=await open(temp,'wx',0o600);
-      try {await output.writeFile(encoded);await output.sync();}finally {await output.close();}
-      try {await rename(temp,file);const directory=await open(parent,constants.O_RDONLY);try {await directory.sync();}finally {await directory.close();}}
-      finally {await unlink(temp).catch(()=>{});}
+      try {
+        try {await output.writeFile(encoded);await output.sync();}finally {await output.close();}
+        await rename(temp,file);const directory=await open(parent,constants.O_RDONLY);try {await directory.sync();}finally {await directory.close();}
+      }finally {await unlink(temp).catch(()=>{});}
     };
     return await action(state,save);
   }finally {await owner.close();await unlink(lock);}

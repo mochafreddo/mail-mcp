@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir,mkdtemp,readFile,rm,stat,writeFile } from 'node:fs/promises';
+import fs,{ mkdir,mkdtemp,readFile,readdir,rm,stat,writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
@@ -60,6 +61,29 @@ test('concurrent state operation fails closed and atomic commit failure keeps pr
  await assert.rejects(workflow({action:'init',uidValidity:'777',afterUid:0},{store:async action=>action(initialMailboxState(),async()=>{throw Error('DISK_FAILURE');})}),{message:'DISK_FAILURE'});
  assert.equal(await readFile(f.file,'utf8'),previous);
  await writeFile(f.file+'.lock','synthetic-stale-lock');await assert.rejects(f.call({action:'status'}),{message:'STATE_LOCKED'});
+}));
+test('checkpoint write failure removes the temporary file and preserves the previous checkpoint',t=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(1);
+ const previous=await readFile(f.file);
+ const open=fs.open;
+ t.mock.method(fs,'open',async (file,...options)=>{
+  const handle=await open(file,...options);
+  if(file.startsWith(f.file+'.')&&file.endsWith('.tmp')&&options[0]==='wx'){
+   t.mock.method(handle,'writeFile',async()=>{throw Error('CHECKPOINT_WRITE_FAILED');});
+  }
+  return handle;
+ });
+ syncBuiltinESMExports();
+ try{
+  await assert.rejects(f.call({action:'next'}),{message:'CHECKPOINT_WRITE_FAILED'});
+ }finally{
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+ }
+ assert.deepEqual(await readFile(f.file),previous);
+ assert.deepEqual(await readdir(f.dir),[path.basename(f.file)]);
+ assert.equal((await f.call({action:'next'})).body.uid,1);
 }));
 test('delivered Message-ID plus metadata dedup skips repeated UID occurrence; missing ID does not',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(3);const original=f.mail.page;

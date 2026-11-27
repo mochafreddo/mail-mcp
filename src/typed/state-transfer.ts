@@ -36,7 +36,6 @@ function verifyLineage(baseline:MailboxState,current:MailboxState){
  if(p?.phase==='ready'&&current.cursor.afterUid<p.uid&&current.pending?.deliveryId!==p.deliveryId)throw Error('ROLLBACK_HISTORY_REJECTED');
 }
 const lockSchema=z.object({kind:z.literal('mail-mcp-state-transfer-v1'),pid:z.number().int().positive(),id:z.string().uuid(),source:absolute,target:absolute,sourceSha256:hash,baseline:absolute.optional()}).strict();
-async function acquire(file:string,record:unknown){const f=await open(file,'wx',0o600);try{await f.writeFile(JSON.stringify(record));await f.sync();}finally{await f.close();}}
 export type TransferHooks={beforePublish?:()=>Promise<void>;afterPublish?:()=>Promise<void>};
 export async function transferState(raw:unknown,rawConfig:unknown,hooks:TransferHooks={}){
  const request=transferRequestSchema.parse(raw),config=validateRuntimeConfig(rawConfig);
@@ -51,7 +50,12 @@ export async function transferState(raw:unknown,rawConfig:unknown,hooks:Transfer
  try{
   // Same locks as the runtime workflow. Both old and new workers must be stopped for transfer.
   for(const name of [...new Set([request.source,request.target,...(request.baseline?[request.baseline]:[])])].sort()){
-   const file=name+'.lock';try{await acquire(file,record);owned.push(file);}catch{throw Error('STATE_LOCKED');}
+   const file=name+'.lock';
+   try{
+    const lock=await open(file,'wx',0o600);
+    owned.push(file);
+    try{await lock.writeFile(JSON.stringify(record));await lock.sync();}finally{await lock.close();}
+   }catch{throw Error('STATE_LOCKED');}
   }
   const bytes=await readStateBytes(request.source),state=inspectState(bytes,config,request.sourceSha256);
   if(request.mode==='rollback'){
@@ -59,7 +63,8 @@ export async function transferState(raw:unknown,rawConfig:unknown,hooks:Transfer
   }
   try{const existing=await readStateBytes(request.target);if(!existing.equals(bytes))throw Error('TARGET_EXISTS');return {status:'ALREADY_COPIED',sha256:sha(bytes)};}
   catch(e){if(!e||typeof e!=='object'||!('code' in e)||e.code!=='ENOENT')throw e;}
-  temp=request.target+'.'+record.id+'.tmp';const f=await open(temp,'wx',0o600);
+  const temporaryPath=request.target+'.'+record.id+'.tmp';
+  const f=await open(temporaryPath,'wx',0o600);temp=temporaryPath;
   try{await f.writeFile(bytes);await f.sync();}finally{await f.close();}
   await hooks.beforePublish?.();
   // Hard-link publication is atomic and cannot overwrite any existing destination.
