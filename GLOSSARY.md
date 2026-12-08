@@ -18,4 +18,8 @@ Domain terms used in the code, tests and reviews of this repository.
 
 **UID baseline**: the UID after which a monitor covers every message in INBOX under one UIDVALIDITY. Set once when the monitor is initialized; afterwards only the cursor advances past it, and an upgrade or rollback never resets or re-bootstraps it. Coverage is UIDs above the baseline intersected with the receipt boundary. _Avoid_: checkpoint (the cursor's current position, not its starting point).
 
+**mailbox generation**: the lifetime of an INBOX UID namespace identified by one UIDVALIDITY value. A UID identifies a message within that generation, even after the message is expunged.
+
+**UIDNEXT regression**: an observation under the same **mailbox generation** in which the reported next UID falls below a previously observed next UID. A reported next UID at or below the saved cursor is evidence of a continuity conflict.
+
 **diagnostic snapshot**: the read-only value an INBOX connection reports about its authentication: the number of connection attempts, the observed authentication method and command count, and the classified failure (fixed enums only, never server text). Read with `connection.diagnostics()`; the diagnostic harness returns it to the caller.

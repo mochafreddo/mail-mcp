@@ -61,6 +61,8 @@ Each step is its own state; report which one was reached. Pushing source is not 
 
 To roll back to a previous version-2 release, activate its workflow directory and config file, which names its `installRoot`. The previous release resumes from the latest cursor and delivery history at `statePath`. A rebuilt previous release needs its own Keychain authorization. For a return to version 1, follow the hash check below.
 
+If the monitor reports UIDNEXT at or below the saved cursor, or a UIDVALIDITY change, follow the [mailbox continuity recovery procedure](docs/mailbox-continuity-recovery.md).
+
 ## One-time conversion from the version-1 monitor
 
 The deployed version-1 monitor is retired by converting its state once, by hand ([ADR 0001](docs/adr/0001-retire-v1-monitor-into-v2-state.md)). Use a version-2 installation built with the [fix for messages without a text body](https://github.com/mochafreddo/mail-mcp/issues/4) and update the parent agent to the version-2 workflow protocol before converting or activating. Get separate approval for the live conversion and activation. The `state:transfer` utility accepts only version-2 state.

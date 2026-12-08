@@ -1,0 +1,5 @@
+# Preserve monitor state on UID continuity failure
+
+The monitor stops on a UIDNEXT regression or a mailbox generation change and retains its last committed checkpoint and delivery history. Lowering the cursor automatically would assume that an old UID still identifies the same message. Under same-generation UID reuse, two different messages would receive the same delivery ID and the parent could suppress a new notification using an earlier acceptance. Changing generations also invalidates the old UID range.
+
+The [recovery procedure](../mailbox-continuity-recovery.md) permits an approved, narrowly scoped same-generation correction only after a read-only reconciliation establishes that processing can resume without reusing an accepted delivery ID or leaving a message unprocessed. A generation change or uncertain identity requires separate reconciliation. The workflow retains ownership of its checkpoint and delivery history. The scheduler owns incident and recovery tracking because it observes the outcomes of successive invocations, including failures outside the workflow.
