@@ -84,51 +84,14 @@ The deployed version-1 monitor is retired by converting its state once, by hand 
 
 Do steps 1 to 3 before the checklist's Built step, then do steps 4 and 5 after Keychain authorization and before activation.
 
-1. Stop the version-1 monitor and wait for in-flight work to finish. Convert only when its state has `version` 1, `phase` `READY`, and empty `pending` and `accepted`. If it has outstanding deliveries, finish or reconcile them in version 1, then stop it again.
+1. Stop the version-1 monitor and wait for in-flight work to finish. Convert only when its state has `version` 1, `phase` `READY`, and empty `pending`. If it has outstanding deliveries, finish or reconcile them in version 1, then stop it again. Carry forward confirmed `accepted` records under [ADR 0003](docs/adr/0003-preserve-v1-acceptances-during-the-monitor-cutover.md).
 2. Take a private, owner-only snapshot of the stopped version-1 state. Record the snapshot's SHA-256 and `baselineUid` in the private operator log.
 3. Set `accountId` to the snapshot's exact `account` string, `expectedUidValidity` to its `uidValidity` as a decimal string, `statePolicy` to `resume-only`, and `statePath` to a new path. Set `startBoundary.date` to the Asia/Seoul calendar date of `baselineUTC`, `timeZone` to `Asia/Seoul`, and `utc` to the exact UTC instant of that local midnight in ISO format with `.000Z`. The build and runtime validate that the configured instant is exactly local midnight.
-4. Write the version-2 state at `statePath` with mode 0600. Copy `uidValidity` as a decimal string and `afterUid` and `upperUid` exactly from the snapshot.
+4. Prepare a candidate from the final stopped snapshot. Under the v1 state lock, verify that the live file still matches the snapshot hash. Copy `uidValidity`, `afterUid`, and `upperUid` exactly. Use the configured account and receipt boundary, `pending: null`, and `delivered: []`.
 
-   ```text
-   {"version":2,"account":"<accountId>","mailbox":"INBOX","startBoundary":<same as config>,"cursor":{"uidValidity":"<uidValidity>","afterUid":<afterUid>,"upperUid":<upperUid>},"pending":null,"delivered":[],"accepted":[]}
-   ```
+   For each v1 `accepted` entry, verify its `messageId` as the provider's original acceptance reference. Match its legacy delivery ID against the SHA-256 of `JSON.stringify([account, 'INBOX', uidValidity, uid])` for UIDs after `baselineUid` through `afterUid`. Require exactly one distinct UID for each entry and distinct v2 delivery IDs. Keep all accepted entries in their original order. Use the v2 delivery ID defined above and set `acceptanceRefHash` to the SHA-256 of the exact original reference string. Stop on a missing or ambiguous match, duplicate ID, or unconfirmed reference. Keep the original references in the owner-only snapshot.
 
-   Keep `resume-only`. Do not run `init`, switch to `initialize-empty`, or reset the copied cursor from live `UIDNEXT`.
-
-5. Run this read-only check on the operator's Mac as the user that runs the monitor. It checks that the version-2 config's `statePath` names a regular file owned by that user with mode 0600, then compares its contents with the private snapshot and config. Stop if the block fails. If it passes, immediately record the printed SHA-256 in the private operator log. Then run `{"action":"status"}` through the new monitor command to validate the runtime configuration and state. It must report `READY` with the copied cursor.
-
-   ```sh
-   v1_snapshot=/absolute/path/to/v1-snapshot.json
-   v2_config=/absolute/path/to/v2-config.json
-   state_path=$(jq -r '.statePath | strings | select(startswith("/"))' "$v2_config") &&
-     [ -f "$state_path" ] && [ ! -L "$state_path" ] &&
-     [ "$(stat -f '%u:%Lp' "$state_path")" = "$(id -u):600" ] &&
-     TZ=Asia/Seoul jq -en \
-       --slurpfile legacy "$v1_snapshot" --slurpfile config "$v2_config" \
-       --slurpfile converted "$state_path" '
-       def empty_collection: . == [] or . == {};
-       ($legacy | length == 1) and ($config | length == 1) and
-       ($converted | length == 1) and
-       ($legacy[0] as $v1 | $config[0] as $cfg | $converted[0] as $v2 |
-         ($v1.uidValidity | tostring) as $uidValidity |
-         $v1.version == 1 and $v1.phase == "READY" and
-         ($v1.pending | empty_collection) and ($v1.accepted | empty_collection) and
-         $cfg.statePolicy == "resume-only" and
-         $cfg.startBoundary.timeZone == "Asia/Seoul" and
-         $cfg.startBoundary.date == ($v1.baselineUTC |
-           sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | strflocaltime("%Y-%m-%d")) and
-         $v2.version == 2 and $v2.mailbox == "INBOX" and
-         $v2.startBoundary == $cfg.startBoundary and
-         ($v1.account | type == "string" and length > 0) and
-         $v1.account == $cfg.accountId and $v1.account == $v2.account and
-         ($uidValidity | test("^[1-9][0-9]{0,19}$")) and
-         $cfg.expectedUidValidity == $uidValidity and
-         ($v1.afterUid | type == "number") and ($v1.upperUid | type == "number") and
-         $v2.cursor == {uidValidity: $uidValidity, afterUid: $v1.afterUid, upperUid: $v1.upperUid} and
-         ($v2 | has("pending")) and $v2.pending == null and
-         $v2.delivered == [] and $v2.accepted == [])
-     ' && shasum -a 256 "$state_path"
-   ```
+5. Before activation, compare the complete candidate with the reviewed snapshot and configuration. Verify version, account, INBOX, receipt boundary, the full cursor, empty pending state, and the full ordered acceptance collection, including both hashes in every entry. Under the approved cutover, recheck the snapshot hash under the v1 state lock and publish the candidate atomically to the new `statePath` without overwriting an existing file. Verify that the published state is a regular, user-owned file with mode `0600` and record its SHA-256 privately. Use `resume-only` and run the v2 `status` request. Require `READY` and the exact copied cursor. The `status` response checks the runtime's state contract and cursor. Compare the acceptance collection in the file separately.
 
 ### Smoke check after activation
 

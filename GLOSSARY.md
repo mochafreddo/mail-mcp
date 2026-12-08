@@ -23,3 +23,5 @@ Domain terms used in the code, tests and reviews of this repository.
 **UIDNEXT regression**: an observation under the same **mailbox generation** in which the reported next UID falls below a previously observed next UID. A reported next UID at or below the saved cursor is evidence of a continuity conflict.
 
 **diagnostic snapshot**: the read-only value an INBOX connection reports about its authentication: the number of connection attempts, the observed authentication method and command count, and the classified failure (fixed enums only, never server text). Read with `connection.diagnostics()`; the diagnostic harness returns it to the caller.
+
+**alert acceptance**: confirmation by the messaging service that it accepted an incident or recovery alert for its intended destination. A service message ID or official message record ties the confirmation to the send attempt, destination, and alert content.
