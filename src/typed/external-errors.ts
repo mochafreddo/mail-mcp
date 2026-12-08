@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import { uid } from './state-contract.ts';
 
-const uid=z.number().int().min(0).max(4294967295);
 const uidNext=z.number().int().min(1).max(4294967296);
 export const continuityEvidence=z.object({
  afterUid:uid.optional(),

@@ -9,7 +9,7 @@ const clean=z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/);
 export const backendSchemas={
  list:z.object({account,inspect:z.boolean().optional(),cursor:boundCursor.optional(),refreshSnapshot:z.boolean().optional()}).strict().refine(i=>i.inspect===true?!i.cursor&&!i.refreshSnapshot:!!i.cursor,'Explicit cursor or inspect required'),
  search:z.object({account,window,limit:z.number().int().min(1).max(5).default(5),filters:z.object({subject:clean.optional(),from:clean.optional(),unread:z.boolean().optional()}).strict().refine(f=>Object.keys(f).length>0)}).strict(),
- fetch:z.object({account,uid:z.number().int().min(1).max(4294967295),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity),window}).strict().refine(i=>i.uidValidity===i.window.uidValidity&&uidInWindow(i.uid,i.window),'UID outside window')
+ fetch:z.object({account,uid:z.number().int().min(1).max(4294967295),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity),window,snapshotUpperUid:cursorSchema.shape.upperUid.optional()}).strict().refine(i=>i.uidValidity===i.window.uidValidity&&uidInWindow(i.uid,i.window)&&(i.snapshotUpperUid??i.window.upperUid)>=i.window.upperUid,'UID outside window or window outside snapshot')
 };
 const address=z.object({name:z.string().max(256),address:z.string().max(320)}).strict();
 const message=z.object({uid:z.number().int().positive(),messageId:z.string().max(512).nullable(),subject:z.string().max(1024),from:z.array(address).max(20),to:z.array(address).max(20),date:z.string().nullable(),size:z.number().nonnegative(),read:z.boolean(),receivedAt:z.string().datetime()}).strict();

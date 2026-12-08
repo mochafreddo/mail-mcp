@@ -33,7 +33,8 @@ export function createFixedBackendServer(mail:BackendMail,{secret=process.env.MA
    const error=typeof code==='string'&&failures.has(code)?code:'REQUEST_OR_OUTPUT_REJECTED';
    const parsed=continuityEvidence.safeParse(errorField(e,'continuity'));
    const continuity=parsed.success&&!hasSecret(parsed.data,secret)?parsed.data:undefined;
-   return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error,continuity})}]};
+   const configDigest=error==='REQUEST_OR_OUTPUT_REJECTED'?undefined:CONFIG_DIGEST;
+   return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error,configDigest,continuity})}]};
   }
  });return server;
 }

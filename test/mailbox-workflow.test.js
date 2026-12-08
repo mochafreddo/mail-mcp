@@ -112,24 +112,38 @@ test('an accepted UID offered again requires reconciliation for matching and dif
   assert.deepEqual(await readFile(f.file),before);
  }));
 });
-test('a ready delivery is held if its UID window exceeds the same-generation UIDNEXT',()=>fixture(async f=>{
+test('a ready delivery is held if its saved snapshot exceeds UIDNEXT, even when the page fits',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
  f.add(2);
  assert.equal((await f.call({action:'next'})).status,'MESSAGE_READY');
+ const state=JSON.parse(await readFile(f.file,'utf8'));
+ state.cursor.upperUid=500;
+ await writeFile(f.file,JSON.stringify(state));
  const before=await readFile(f.file);
- const connection=syntheticInbox({uidNext:2});
+ const connection=syntheticInbox({uidNext:300,beforeBody:()=>assert.fail('pending body requested after UIDNEXT regression')});
  try{
   const backend=createCatchupServer(catchupRead(connection));
   await assert.rejects(served(backend,transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport)),{message:'CURSOR_REJECTED'});
   assert.deepEqual(await readFile(f.file),before);
  }finally{connection.close();}
 }));
+test('changed message evidence at a pending UID requires reconciliation before reading it as ready',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(1);
+ const before=await f.call({action:'next'});
+ assert.equal(before.status,'MESSAGE_READY');
+ const saved=await readFile(f.file);
+ const read=f.mail.windowBody;
+ f.mail.windowBody=async input=>({...await read(input),messageId:'<different@example.invalid>',date:'2026-10-14',size:42,from:[]});
+ await assert.rejects(f.call({action:'next'}),{message:'DELIVERY_RECONCILIATION_REQUIRED'});
+ assert.deepEqual(await readFile(f.file),saved);
+}));
 const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',receivedAt:'2026-10-14T00:00:00.000Z',size:4,read:false};
 function backendMail(overrides={}){const mail={inspect:async()=>({mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}}),page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};return {...mail,...overrides};}
 async function served(server,run){const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);try{return await run(()=>a);}finally{await server.close();}}
 const inspectOutput={configDigest:CONFIG_DIGEST,account:'primary',mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}};
-function contractServer({fetchResult,page=inspectOutput}){const server=new McpServer({name:'synthetic-contract',version:'1'});
- for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetchResult():{content:[{type:'text',text:'{}'}],structuredContent:raw.inspect?inspectOutput:page});return server;}
+function contractServer({fetchResult,page=inspectOutput,inspectResult={content:[{type:'text',text:'{}'}],structuredContent:inspectOutput}}){const server=new McpServer({name:'synthetic-contract',version:'1'});
+ for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetchResult():raw.inspect?inspectResult:{content:[{type:'text',text:'{}'}],structuredContent:page});return server;}
 const window1={uidValidity:'777',afterUid:0,upperUid:1};
 test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
@@ -300,6 +314,13 @@ test('UIDVALIDITY change at initial inspection reaches the CLI without writing s
  assert.equal(JSON.parse(failed.stderr).continuity.uidValidityMatches,false);
  assert.deepEqual(await readFile(f.file),before);
 }));
+test('initial mailbox failure from a different backend configuration remains a configuration mismatch',()=>{
+ const inspectResult={isError:true,content:[{type:'text',text:JSON.stringify({error:'UIDVALIDITY_RESET_REQUIRED',configDigest:'a'.repeat(64)})}]};
+ return served(contractServer({inspectResult}),transport=>assert.rejects(
+  withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},{refreshSnapshot:true}),transport),
+  {message:'MCP_CONFIG_MISMATCH'}
+ ));
+});
 
 test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
  for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {

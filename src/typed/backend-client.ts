@@ -40,7 +40,7 @@ async function withMailClient<T>(action:(call:Call)=>Promise<T>,transportFactory
     if(JSON.stringify(listed.tools.map(t=>t.name).sort())!==JSON.stringify(['mail_fetch','mail_list','mail_search']))throw Error('MCP_UNAVAILABLE');
     const inspection=await client.callTool({name:'mail_list',arguments:{account:PUBLIC_ACCOUNT,inspect:true}},undefined,{timeout:35000});
     if(inspection.isError){
-      const error=refusal(inspection);
+      const error=refusal(inspection,true);
       if(error.message==='UIDVALIDITY_RESET_REQUIRED'||error.message==='AUTH_FAILED'||error.message==='IMAP_UNAVAILABLE'||error.message==='TIMEOUT')throw error;
       throw Error('MCP_CONFIG_MISMATCH');
     }
@@ -78,10 +78,11 @@ export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T
     });
   },transportFactory);
 }
-function refusal(result:CallResult):Error{
+function refusal(result:CallResult,verifyConfig=false):Error{
   const first=Array.isArray(result.content)?result.content[0]:undefined;
   try{
     const value:unknown=JSON.parse(String(errorField(first,'text')));
+    if(verifyConfig&&errorField(value,'configDigest')!==CONFIG_DIGEST)return Error('MCP_CONFIG_MISMATCH');
     const code=errorField(value,'error');
     if(typeof code==='string'){
       if(['UIDVALIDITY_RESET_REQUIRED','CURSOR_REJECTED','IMAP_UNAVAILABLE'].includes(code)){

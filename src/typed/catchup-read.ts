@@ -57,11 +57,12 @@ export function catchupRead(connection:Pick<InboxConnection,'read'>) {
     nextCursor:{uidValidity:cursor.uidValidity,afterUid:end,upperUid},hasMore:end<upperUid};
   });
  }
- async function windowBody(input:{window:unknown;uid:number;uidValidity:string}) {
+ async function windowBody(input:{window:unknown;uid:number;uidValidity:string;snapshotUpperUid?:number}) {
   const cursor=cursorSchema.parse(input.window);
-  if(!isBoundedUidWindow(cursor) || !uidInWindow(input.uid,cursor) || input.uidValidity!==cursor.uidValidity) throw new MailError('CURSOR_REJECTED');
+  const upperUid=input.snapshotUpperUid??cursor.upperUid;
+  if(!isBoundedUidWindow(cursor)||!uidInWindow(input.uid,cursor)||input.uidValidity!==cursor.uidValidity||upperUid<cursor.upperUid)throw new MailError('CURSOR_REJECTED');
   return connection.read(async (client,evidence)=>{
-   upperBound(client,cursor,false,evidence);
+   upperBound(client,{...cursor,upperUid},false,evidence);
    const m=await client.fetchOne(input.uid,{internalDate:true},{uid:true});
    if(!m||m.uid!==input.uid)throw new MailError('NOT_FOUND');
    if(!insideReceiptBoundary(receivedDate(m)))throw new MailError('OUTSIDE_START_BOUNDARY');

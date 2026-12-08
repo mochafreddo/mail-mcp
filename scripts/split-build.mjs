@@ -112,21 +112,34 @@ async function writeBackend(project,target){
 export async function buildBackend(project,target){
  return withBuildOutput(target,output=>writeBackend(project,output));
 }
-async function workflowSourceSha(project,sourceProject){
+async function pinnedWorkflowSource(project,sourceProject){
  if(await realpath(project)!==await realpath(sourceProject))return null;
  const git=(args)=>spawnSync('/usr/bin/git',args,{cwd:project,encoding:'utf8'});
  const root=git(['rev-parse','--show-toplevel']);
  if(root.status!==0||root.stdout.trim()!==await realpath(project))return null;
- const status=git(['status','--porcelain','--untracked-files=all','--','src','package.json','pnpm-lock.yaml','scripts/split-build.mjs']);
  const head=git(['rev-parse','HEAD']);
- const sha=head.stdout?.trim();
- return status.status===0&&!status.stdout&&head.status===0&&/^[a-f0-9]{40}$/.test(sha)?sha:null;
+ const sourceSha=head.stdout?.trim();
+ if(head.status!==0||!/^[a-f0-9]{40}$/.test(sourceSha))return null;
+ const tree=git(['ls-tree','-rz',sourceSha,'--',...WORKFLOW_FILES.map(name=>'src/'+name)]);
+ if(tree.status!==0)return null;
+ const blobs=new Map();
+ for(const entry of tree.stdout.split('\0')){
+  const match=/^100(?:644|755) blob ([a-f0-9]{40})\t(src\/.+)$/.exec(entry);
+  if(match)blobs.set(match[2],match[1]);
+ }
+ return {sourceSha,blobs};
 }
 export async function buildWorkflow(project,target,{sourceProject=project}={}){
  return withBuildOutput(target,async output=>{
+  const revision=await pinnedWorkflowSource(project,sourceProject);
   await payload(project,output,WORKFLOW_FILES,['@modelcontextprotocol/sdk','zod'],sourceProject);
   const buildSha256=sha(JSON.stringify(await fingerprints(output)));
-  const sourceSha=await workflowSourceSha(project,sourceProject);
+  let sourceSha=revision?.sourceSha??null;
+  if(revision)for(const name of WORKFLOW_FILES){
+   const file='src/'+name,bytes=await readFile(output+'/'+file);
+   const oid=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+   if(revision.blobs.get(file)!==oid){sourceSha=null;break;}
+  }
   await writeFile(output+'/build-identity.json',JSON.stringify({version:SPLIT_VERSION,sourceSha,buildSha256})+'\n');
   return {files:await fingerprints(output)};
  });
