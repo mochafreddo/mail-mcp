@@ -79,6 +79,7 @@ test('prepare cutover fails closed on changed, outstanding, or unreconciled inpu
     ['changed snapshot', {...request(), snapshot: JSON.stringify(legacy)}, 'SOURCE_CHANGED'],
     ['outstanding delivery', request({...legacy, pending: [{uid: 5, phase: 'uncertain'}]}), 'STATE_REJECTED'],
     ['different mailbox generation', request({...legacy, uidValidity: '778'}), 'STATE_REJECTED'],
+    ['unproven numeric generation with accepted records', request({...legacy, uidValidity: 777}), 'STATE_REJECTED'],
     ['missing evidence', request(legacy, confirmations.slice(1)), 'ACCEPTANCE_REJECTED'],
     ['outside the completed UID range', request(legacy, [{...confirmations[0], uid: 5}, confirmations[1]]), 'ACCEPTANCE_REJECTED'],
     ['wrong provider reference', request(legacy, [{...confirmations[0], messageId: 'wrong-ref'}, confirmations[1]]), 'ACCEPTANCE_REJECTED'],
@@ -95,6 +96,16 @@ test('prepare cutover fails closed on changed, outstanding, or unreconciled inpu
       await assert.rejects(readFile(statePath), {code: 'ENOENT'});
     });
   }
+}));
+
+test('prepare cutover retains the documented empty-history compatibility', () => fixture(async ({invoke}) => {
+  const result = invoke('src/typed/prepare-v1-cutover.ts', request({
+    ...legacy, uidValidity: 777, pending: {}, accepted: {},
+  }, []));
+  assert.equal(result.status, 0, result.stdout || result.stderr);
+  const candidate = JSON.parse(result.stdout);
+  assert.deepEqual(candidate.cursor, {uidValidity: '777', afterUid: 4, upperUid: 7});
+  assert.deepEqual(candidate.accepted, []);
 }));
 
 test('prepare cutover requires the original Seoul boundary date and a resume-only configuration', () => fixture(async ({invoke, configure}) => {

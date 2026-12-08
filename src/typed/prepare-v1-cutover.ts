@@ -1,15 +1,16 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {readRuntimeConfig, type RuntimeConfig} from './runtime-config.ts';
-import {createStateSchema, uid} from './state-contract.ts';
+import {createStateSchema, mailDeliveryId, uid} from './state-contract.ts';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const messageId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:\/~\-]{0,255}$/);
+const emptyRecord = z.strictObject({}).transform(() => []);
 const legacyState = z.strictObject({
   version: z.literal(1), phase: z.literal('READY'), account: z.string(), mailbox: z.literal('INBOX'),
-  baselineUTC: z.iso.datetime(), uidValidity: z.string(),
-  baselineUid: uid, afterUid: uid, upperUid: uid, pending: z.tuple([]),
-  accepted: z.array(z.strictObject({deliveryId: hash, messageId})).max(2000),
+  baselineUTC: z.iso.datetime(), uidValidity: z.union([z.string(), z.number().int().positive()]),
+  baselineUid: uid, afterUid: uid, upperUid: uid, pending: z.union([z.tuple([]), emptyRecord]),
+  accepted: z.union([z.array(z.strictObject({deliveryId: hash, messageId})).max(2000), emptyRecord]),
 });
 const requestSchema = z.strictObject({
   snapshot: z.string(), snapshotSha256: hash,
@@ -23,7 +24,9 @@ function prepare(raw: unknown, config: RuntimeConfig) {
   const parsed = legacyState.safeParse(JSON.parse(request.snapshot));
   if (!parsed.success) throw Error('STATE_REJECTED');
   const state = parsed.data;
-  if (state.account !== config.accountId || state.uidValidity !== config.expectedUidValidity ||
+  const uidValidity = String(state.uidValidity);
+  if (state.account !== config.accountId || uidValidity !== config.expectedUidValidity ||
+      (typeof state.uidValidity !== 'string' && state.accepted.length > 0) ||
       state.baselineUid > state.afterUid || state.afterUid > state.upperUid) throw Error('STATE_REJECTED');
 
   const date = new Intl.DateTimeFormat('en-CA', {
@@ -35,7 +38,7 @@ function prepare(raw: unknown, config: RuntimeConfig) {
   const byLegacyId = new Map<string, {uid: number; messageId: string}>();
   for (const receipt of request.confirmedAcceptances) {
     if (receipt.uid <= state.baselineUid || receipt.uid > state.afterUid) throw Error('ACCEPTANCE_REJECTED');
-    const oldId = sha256(JSON.stringify([state.account, state.mailbox, state.uidValidity, receipt.uid]));
+    const oldId = sha256(JSON.stringify([state.account, state.mailbox, uidValidity, receipt.uid]));
     if (byLegacyId.has(oldId)) throw Error('ACCEPTANCE_REJECTED');
     byLegacyId.set(oldId, receipt);
   }
@@ -44,7 +47,7 @@ function prepare(raw: unknown, config: RuntimeConfig) {
     if (!receipt || receipt.messageId !== entry.messageId) throw Error('ACCEPTANCE_REJECTED');
     byLegacyId.delete(entry.deliveryId);
     return {
-      deliveryId: sha256(JSON.stringify([state.account, state.uidValidity, receipt.uid])),
+      deliveryId: mailDeliveryId(state.account, uidValidity, receipt.uid),
       acceptanceRefHash: sha256(entry.messageId),
     };
   });
@@ -52,7 +55,7 @@ function prepare(raw: unknown, config: RuntimeConfig) {
 
   return createStateSchema(config).parse({
     version: 2, account: state.account, mailbox: state.mailbox, startBoundary: config.startBoundary,
-    cursor: {uidValidity: state.uidValidity, afterUid: state.afterUid, upperUid: state.upperUid},
+    cursor: {uidValidity, afterUid: state.afterUid, upperUid: state.upperUid},
     pending: null, delivered: [], accepted,
   });
 }
