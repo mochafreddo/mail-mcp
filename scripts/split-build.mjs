@@ -112,9 +112,22 @@ async function writeBackend(project,target){
 export async function buildBackend(project,target){
  return withBuildOutput(target,output=>writeBackend(project,output));
 }
+async function workflowSourceSha(project,sourceProject){
+ if(await realpath(project)!==await realpath(sourceProject))return null;
+ const git=(args)=>spawnSync('/usr/bin/git',args,{cwd:project,encoding:'utf8'});
+ const root=git(['rev-parse','--show-toplevel']);
+ if(root.status!==0||root.stdout.trim()!==await realpath(project))return null;
+ const status=git(['status','--porcelain','--untracked-files=all','--','src','package.json','pnpm-lock.yaml','scripts/split-build.mjs']);
+ const head=git(['rev-parse','HEAD']);
+ const sha=head.stdout?.trim();
+ return status.status===0&&!status.stdout&&head.status===0&&/^[a-f0-9]{40}$/.test(sha)?sha:null;
+}
 export async function buildWorkflow(project,target,{sourceProject=project}={}){
  return withBuildOutput(target,async output=>{
   await payload(project,output,WORKFLOW_FILES,['@modelcontextprotocol/sdk','zod'],sourceProject);
+  const buildSha256=sha(JSON.stringify(await fingerprints(output)));
+  const sourceSha=await workflowSourceSha(project,sourceProject);
+  await writeFile(output+'/build-identity.json',JSON.stringify({version:SPLIT_VERSION,sourceSha,buildSha256})+'\n');
   return {files:await fingerprints(output)};
  });
 }

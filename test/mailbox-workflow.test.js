@@ -91,6 +91,39 @@ test('delivered Message-ID plus metadata dedup skips repeated UID occurrence; mi
  const n=await f.call({action:'next'});await f.call({action:'reserve',deliveryId:n.deliveryId});await f.call({action:'accepted',deliveryId:n.deliveryId,acceptanceRef:'ref'});
  assert.equal((await f.call({action:'next'})).body.uid,3);
 }));
+test('an accepted UID offered again requires reconciliation for matching and different message evidence',async t=>{
+ for(const sameMessage of [true,false])await t.test(sameMessage?'matching metadata':'different metadata',()=>fixture(async f=>{
+  await f.call({action:'init',uidValidity:'777',afterUid:0});
+  f.add(1);
+  const next=await f.call({action:'next'});
+  await f.call({action:'reserve',deliveryId:next.deliveryId});
+  await f.call({action:'accepted',deliveryId:next.deliveryId,acceptanceRef:'synthetic-acceptance'});
+  const state=JSON.parse(await readFile(f.file,'utf8'));
+  state.cursor={uidValidity:'777',afterUid:0,upperUid:0};
+  await writeFile(f.file,JSON.stringify(state));
+  const original=f.mail.page;
+  if(!sameMessage)f.mail.page=async(...args)=>{
+   const page=await original(...args);
+   page.messages[0].messageId='<different@example.invalid>';
+   return page;
+  };
+  const before=await readFile(f.file);
+  await assert.rejects(f.call({action:'next'}),{message:'DELIVERY_RECONCILIATION_REQUIRED'});
+  assert.deepEqual(await readFile(f.file),before);
+ }));
+});
+test('a ready delivery is held if its UID window exceeds the same-generation UIDNEXT',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(2);
+ assert.equal((await f.call({action:'next'})).status,'MESSAGE_READY');
+ const before=await readFile(f.file);
+ const connection=syntheticInbox({uidNext:2});
+ try{
+  const backend=createCatchupServer(catchupRead(connection));
+  await assert.rejects(served(backend,transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport)),{message:'CURSOR_REJECTED'});
+  assert.deepEqual(await readFile(f.file),before);
+ }finally{connection.close();}
+}));
 const summary={uid:1,messageId:'<1@example.invalid>',subject:'synthetic',from:[],to:[],date:'2026-10-14T00:00:00.000Z',receivedAt:'2026-10-14T00:00:00.000Z',size:4,read:false};
 function backendMail(overrides={}){const mail={inspect:async()=>({mailbox:'INBOX',uidValidity:'777',uidNext:2,startBoundary:{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'}}),page:async()=>({mailbox:'INBOX',messages:[summary],uidValidity:'777',window:{uidValidity:'777',afterUid:0,upperUid:1},nextCursor:{uidValidity:'777',afterUid:1,upperUid:1},hasMore:false}),windowBody:async()=>{const {receivedAt,...m}=summary;return {mailbox:'INBOX',uidValidity:'777',...m,text:'synthetic',bodyBytes:9,bodyMayBeTruncated:false,attachments:[],readStatePreserved:true,contentTrust:'Untrusted mail'};}};return {...mail,...overrides};}
 async function served(server,run){const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(b);try{return await run(()=>a);}finally{await server.close();}}
@@ -207,7 +240,7 @@ test('metadata-only delivery still fails if the Seen flag changes',()=>fixture(a
  } finally {connection.close();}
 }));
 
-async function cliFixture(f,body,entry='src/workflow-command.js') {
+async function cliFixture(f,body,entry='src/workflow-command.js',inbox={}) {
  const configFile=path.join(f.dir,'runtime.json');
  const installRoot=path.join(f.dir,'backend');
  const launches=path.join(f.dir,'bridge-launches');
@@ -222,15 +255,51 @@ const {syntheticInbox}=await import(${JSON.stringify(new URL('./fixtures/catchup
 const {catchupRead}=await import(${JSON.stringify(new URL('../src/catchup-read.js',import.meta.url).href)});
 const {createFixedBackendServer}=await import(${JSON.stringify(new URL('../src/backend-server.js',import.meta.url).href)});
 const {StdioServerTransport}=await import(${JSON.stringify(import.meta.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
-await createFixedBackendServer(catchupRead(syntheticInbox({body:${JSON.stringify(body)}}))).connect(new StdioServerTransport());
+await createFixedBackendServer(catchupRead(syntheticInbox(${JSON.stringify({body,...inbox})}))).connect(new StdioServerTransport());
 `;
  await writeFile(path.join(installRoot,'MailMcpBridge'),bridge,{mode:0o700});
- const invoke=(input,preload)=>spawnSync(
-  process.execPath,[...(preload?['--import',preload]:[]),entry],
+ const invoke=(input,preload,args=[])=>spawnSync(
+  process.execPath,[...(preload?['--import',preload]:[]),entry,...args],
   {input:JSON.stringify(input),env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:configFile},encoding:'utf8',timeout:5000}
  );
  return {invoke,launches};
 }
+
+test('workflow CLI emits bounded scheduler evidence separately from the workflow result',()=>fixture(async f=>{
+ const {invoke,launches}=await cliFixture(f,'missing-text');
+ assert.equal(invoke({action:'init',uidValidity:'777',afterUid:0}).status,0);
+ const state=JSON.parse(await readFile(f.file,'utf8'));
+ state.cursor={uidValidity:'777',afterUid:3,upperUid:3};
+ await writeFile(f.file,JSON.stringify(state));
+ const before=await readFile(f.file);
+ const failed=invoke({action:'next'},undefined,['--monitor-evidence']);
+ assert.equal(failed.status,1,failed.error?.message);
+ assert.deepEqual(JSON.parse(failed.stdout),{error:'CURSOR_REJECTED'});
+ const event=JSON.parse(failed.stderr);
+ assert.equal(event.action,'next');
+ assert.equal(event.error,'CURSOR_REJECTED');
+ assert.equal(event.stage,'mailbox-continuity');
+ assert.equal(event.attempts,1);
+ assert.ok(Number.isFinite(Date.parse(event.startedAt))&&event.durationMs>=0);
+ assert.deepEqual(event.continuity,{
+  afterUid:3,upperUid:3,uidNext:3,uidValidityMatches:true,
+  responseUidNext:null,responseUidValidityMatches:null,authCommandCount:0
+ });
+ assert.doesNotMatch(failed.stderr,/synthetic|subject|sender|pass/);
+ assert.deepEqual(await readFile(f.file),before);
+ assert.equal(await readFile(launches,'utf8'),'started\n');
+}));
+
+test('UIDVALIDITY change at initial inspection reaches the CLI without writing state',()=>fixture(async f=>{
+ const {invoke}=await cliFixture(f,'missing-text',undefined,{uidValidity:888});
+ assert.equal(invoke({action:'init',uidValidity:'777',afterUid:0}).status,0);
+ const before=await readFile(f.file);
+ const failed=invoke({action:'next'},undefined,['--monitor-evidence']);
+ assert.equal(failed.status,1,failed.error?.message);
+ assert.deepEqual(JSON.parse(failed.stdout),{error:'UIDVALIDITY_RESET_REQUIRED'});
+ assert.equal(JSON.parse(failed.stderr).continuity.uidValidityMatches,false);
+ assert.deepEqual(await readFile(f.file),before);
+}));
 
 test('workflow CLI distinguishes expunged and out-of-boundary pending deliveries',async t=>{
  for (const [body,error] of [['expunged','NOT_FOUND'],['outside','OUTSIDE_START_BOUNDARY']]) {

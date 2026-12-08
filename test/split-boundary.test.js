@@ -63,7 +63,7 @@ test('fixed backend validates bounded output and never forwards unknown secret f
  await connected({windowBody:async()=>({...valid,readStatePreserved:false})},async c=>{const r=await c.callTool({name:'mail_fetch',arguments:{account,uid:1,uidValidity:'777',window}});assert.equal(r.isError,true);});
 });
 test('backend checks actual receipt timestamp before requesting an out-of-boundary body',async()=>{
- const client=Object.assign(new EventEmitter(),{mailbox:{uidValidity:777n,readOnly:true},connect:async()=>{},close:()=>{},getMailboxLock:async()=>({release:()=>{}}),
+ const client=Object.assign(new EventEmitter(),{mailbox:{uidValidity:777n,uidNext:2,readOnly:true},connect:async()=>{},close:()=>{},getMailboxLock:async()=>({release:()=>{}}),
   fetchOne:async(_uid,q)=>q.bodyStructure?assert.fail('no body'):{uid:1,internalDate:new Date('2025-12-31T23:59:59.999Z')},download:()=>assert.fail('no body')});
  const connection=openInboxConnection({config:()=>({host:'imap.example.invalid',user:account,pass:'synthetic'}),clientFactory:()=>client});
  try{await assert.rejects(catchupRead(connection).windowBody({uid:1,uidValidity:'777',window}),{code:'OUTSIDE_START_BOUNDARY'});}finally{connection.close();}
@@ -87,6 +87,13 @@ test('workflow-only update changes workflow bytes but leaves frozen helper, sign
   const marker=tmp+'/WORKFLOW_WAS_LOADED';
   await writeFile(source+'/src/typed/mailbox-workflow.ts',`import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(marker)},'loaded');throw Error('workflow must not run inside backend');\n`);
   await buildWorkflow(project,tmp+'/workflow-b',{sourceProject:source});
+  const workflowA=JSON.parse(await readFile(tmp+'/workflow-a/build-identity.json','utf8'));
+  const workflowB=JSON.parse(await readFile(tmp+'/workflow-b/build-identity.json','utf8'));
+  const {['build-identity.json']:identityFile,...payloadFiles}=await fingerprints(tmp+'/workflow-a');
+  assert.equal(workflowA.buildSha256,createHash('sha256').update(JSON.stringify(payloadFiles)).digest('hex'));
+  assert.ok(identityFile&&workflowA.version);
+  assert.equal(workflowB.sourceSha,null);
+  assert.notEqual(workflowA.buildSha256,workflowB.buildSha256);
   assert.notEqual(createHash('sha256').update(await readFile(tmp+'/workflow-a/src/typed/mailbox-workflow.ts')).digest('hex'),createHash('sha256').update(await readFile(tmp+'/workflow-b/src/typed/mailbox-workflow.ts')).digest('hex'));
   assert.deepEqual(await fingerprints(backend),before);assert.equal(identity(),originalIdentity);
   assert.ok(!Object.keys(before).some(p=>/workflow|backend-client|backend-request/.test(p)&&p.startsWith('payload/src/')));

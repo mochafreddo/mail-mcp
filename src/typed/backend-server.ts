@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas,backendOutputs } from '../backend-protocol.js';
 import { PUBLIC_ACCOUNT,START_BOUNDARY,CONFIG_DIGEST } from '../mail-protocol.js';
-import {errorField} from './external-errors.ts';
+import {continuityEvidence,errorField} from './external-errors.ts';
 import {uidInWindow} from './state-contract.ts';
 import type {z} from 'zod';
 import type {Cursor} from './mail-protocol.ts';
@@ -28,6 +28,12 @@ export function createFixedBackendServer(mail:BackendMail,{secret=process.env.MA
    if(hasSecret(output,secret))throw Error('OUTPUT_REJECTED');
    const text=JSON.stringify(output);if(Buffer.byteLength(text)>262144)throw Error('OUTPUT_REJECTED');
    return {content:[{type:'text' as const,text}],structuredContent:output};
-  }catch(e){const code=errorField(e,'code');return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error:typeof code==='string'&&failures.has(code)?code:'REQUEST_OR_OUTPUT_REJECTED'})}]};}
+  }catch(e){
+   const code=errorField(e,'code');
+   const error=typeof code==='string'&&failures.has(code)?code:'REQUEST_OR_OUTPUT_REJECTED';
+   const parsed=continuityEvidence.safeParse(errorField(e,'continuity'));
+   const continuity=parsed.success&&!hasSecret(parsed.data,secret)?parsed.data:undefined;
+   return {isError:true,content:[{type:'text' as const,text:JSON.stringify({error,continuity})}]};
+  }
  });return server;
 }

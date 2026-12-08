@@ -7,6 +7,7 @@ function field(value:unknown,key:string):{value?:unknown;failed:boolean}{
 }
 export type ResponseCodeClass='ABSENT'|'ALLOWLISTED'|'OUTSIDE_ALLOWLIST'|'EXTRACTION_FAILED';
 export type AuthMethod='NOT_OBSERVED'|'PLAIN'|'SASL_LOGIN'|'IMAP_LOGIN'|'OTHER';
+export type ExamineResponse={uidNext?:string|null;uidValidity?:string|null};
 export function authenticationDiagnostic(error:unknown){
  const response=field(error,'serverResponseCode'),status=field(error,'responseStatus');
  let responseCodeClass:ResponseCodeClass,serverResponseCode='UNCLASSIFIED';
@@ -51,10 +52,32 @@ export function authMethodForCommand(command:unknown,attributes:unknown):AuthMet
 // Pinned ImapFlow 2.4.0 internal dispatch adapter; wire tests verify this hook.
 // Observe only command + mechanism atom, never username, password or continuation bytes.
 // A missing/unwritable hook on a real client blocks connect; no logger is enabled.
-export function observeAuthentication(client:object,onCommand:(method:AuthMethod)=>void,onFailure?:(safe:ReturnType<typeof dispatchResponseDiagnostic>)=>void):boolean{
+export function observeAuthentication(client:object,onCommand:(method:AuthMethod)=>void,onFailure?:(safe:ReturnType<typeof dispatchResponseDiagnostic>)=>void,onExamine?:(response:ExamineResponse)=>void):boolean{
  try{
   const original=Reflect.get(client,'exec');if(typeof original!=='function')return false;
   const wrapped=function(this:unknown,...args:unknown[]){
+   if(args[0]==='EXAMINE'&&onExamine){
+    const options=field(args[2],'untagged').value;
+    const ok=field(options,'OK').value;
+    const observed:ExamineResponse={};
+    onExamine(observed);
+    if(typeof ok==='function'){
+     args[2]={...Object(args[2]),untagged:{...Object(options),OK:function(this:unknown,response:unknown){
+      const attributes=field(response,'attributes').value;
+      const section=Array.isArray(attributes)?field(attributes[0],'section').value:undefined;
+      if(Array.isArray(section)){
+       const name=field(section[0],'value').value;
+       const key=typeof name==='string'?name.toUpperCase():null;
+       const slot=key==='UIDNEXT'?'uidNext':key==='UIDVALIDITY'?'uidValidity':null;
+       if(slot){
+        const value=field(section[1],'value').value;
+        observed[slot]=observed[slot]===undefined&&section.length===2&&typeof value==='string'&&/^\d{1,20}$/.test(value)?value:null;
+       }
+      }
+      return Reflect.apply(ok,this,[response]);
+     }}};
+    }
+   }
    const method=authMethodForCommand(args[0],args[1]);if(method)onCommand(method);
    const result:unknown=Reflect.apply(original,this,args);
    if(!method)return result;

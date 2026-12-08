@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {Transport} from '@modelcontextprotocol/sdk/shared/transport.js';
-import {errorField} from './external-errors.ts';
+import {ContinuityError,continuityEvidence,errorField} from './external-errors.ts';
 import type {MailAdapter} from './mailbox-workflow.ts';
 type CallResult=Awaited<ReturnType<Client['callTool']>>;
 type Call=(request:unknown)=>Promise<CallResult>;
@@ -39,7 +39,12 @@ async function withMailClient<T>(action:(call:Call)=>Promise<T>,transportFactory
     const listed=await client.listTools();
     if(JSON.stringify(listed.tools.map(t=>t.name).sort())!==JSON.stringify(['mail_fetch','mail_list','mail_search']))throw Error('MCP_UNAVAILABLE');
     const inspection=await client.callTool({name:'mail_list',arguments:{account:PUBLIC_ACCOUNT,inspect:true}},undefined,{timeout:35000});
-    if(inspection.isError||errorField(inspection.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
+    if(inspection.isError){
+      const error=refusal(inspection);
+      if(error.message==='UIDVALIDITY_RESET_REQUIRED'||error.message==='AUTH_FAILED'||error.message==='IMAP_UNAVAILABLE'||error.message==='TIMEOUT')throw error;
+      throw Error('MCP_CONFIG_MISMATCH');
+    }
+    if(errorField(inspection.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
   })();
   try{
     return await action(async (request:unknown)=>{
@@ -56,7 +61,7 @@ export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T
   return withMailClient(async call=>{
     const invoke=async(name:'mail_list'|'mail_fetch',args:object)=>{
       const result=await call({name,arguments:{account:PUBLIC_ACCOUNT,...args}});
-      if(result.isError)throw Error(refusal(result));
+      if(result.isError)throw refusal(result);
       return result.structuredContent;
     };
     return action({
@@ -73,8 +78,18 @@ export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T
     });
   },transportFactory);
 }
-function refusal(result:CallResult):string{
+function refusal(result:CallResult):Error{
   const first=Array.isArray(result.content)?result.content[0]:undefined;
-  try{const code=errorField(JSON.parse(String(errorField(first,'text'))),'error');if(typeof code==='string')return code;}catch{}
-  return 'MCP_UNAVAILABLE';
+  try{
+    const value:unknown=JSON.parse(String(errorField(first,'text')));
+    const code=errorField(value,'error');
+    if(typeof code==='string'){
+      if(['UIDVALIDITY_RESET_REQUIRED','CURSOR_REJECTED','IMAP_UNAVAILABLE'].includes(code)){
+        const parsed=continuityEvidence.safeParse(errorField(value,'continuity'));
+        if(parsed.success)return new ContinuityError(code,parsed.data);
+      }
+      return Error(code);
+    }
+  }catch{}
+  return Error('MCP_UNAVAILABLE');
 }

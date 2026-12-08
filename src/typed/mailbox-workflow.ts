@@ -59,6 +59,7 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
     }
     if(state.pending?.phase==='uncertain')return {status:'DELIVERY_RECONCILIATION_REQUIRED',deliveryId:state.pending.deliveryId};
     if(!mail)throw Error('MCP_ADAPTER_REQUIRED');
+    const acceptedIds=new Set(state.accepted.map(entry=>entry.deliveryId));
     for(let page=0;page<20;page++){
       if(state.pending){const p=state.pending;
         const body=await mail.windowBody({uid:p.uid,uidValidity:state.cursor.uidValidity,window:p.window});
@@ -81,9 +82,12 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
       if(result.hasMore!==(afterUid<upperUid))throw Error('CURSOR_REJECTED');
       if(result.hasMore&&afterUid===state.cursor.afterUid)throw Error('CURSOR_REJECTED');
       if(rows.some(m=>typeof m.receivedAt!=='string'||!Number.isFinite(Date.parse(m.receivedAt))))throw Error('RECEIVED_DATE_REQUIRED');
-      const first=rows.find(m=>{if(Date.parse(m.receivedAt)<Date.parse(state.startBoundary.utc))return false;const k=duplicateKey(m);return !k||!state.delivered.includes(k);});
+      const eligible=rows.filter(m=>Date.parse(m.receivedAt)>=Date.parse(state.startBoundary.utc));
+      const deliveryId=(item:MailMessage)=>digest(JSON.stringify([PUBLIC_ACCOUNT,result.uidValidity,item.uid]));
+      if(eligible.some(item=>acceptedIds.has(deliveryId(item))))throw Error('DELIVERY_RECONCILIATION_REQUIRED');
+      const first=eligible.find(item=>{const key=duplicateKey(item);return !key||!state.delivered.includes(key);});
       const c=structuredClone(state);c.cursor=result.nextCursor;
-      if(first){c.cursor={...result.nextCursor,afterUid:first.uid-1};c.pending={uid:first.uid,window:result.window,deliveryId:digest(JSON.stringify([PUBLIC_ACCOUNT,result.uidValidity,first.uid])),dedupKey:duplicateKey(first),phase:'ready'};await commit(c);continue;}
+      if(first){c.cursor={...result.nextCursor,afterUid:first.uid-1};c.pending={uid:first.uid,window:result.window,deliveryId:deliveryId(first),dedupKey:duplicateKey(first),phase:'ready'};await commit(c);continue;}
       await commit(c);if(!result.hasMore)return {status:'CAUGHT_UP',cursor:state.cursor};
     }
     return {status:'CONTINUE_REQUIRED',cursor:state.cursor};

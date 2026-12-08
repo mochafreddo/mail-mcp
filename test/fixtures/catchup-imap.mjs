@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { openInboxConnection } from '../../src/inbox-connection.js';
 
-export function syntheticInbox({body='missing-text', beforeBody, changedReadState=false}={}) {
+export function syntheticInbox({body='missing-text', beforeBody, changedReadState=false, uidNext=3, uidValidity=777n}={}) {
   const received = new Date('2026-10-14T00:00:00.000Z');
   const attachment = {type:'application/pdf',part:'2',disposition:'attachment',parameters:{name:'synthetic.pdf'},size:42};
   const plain = {type:'text/plain',part:'1'};
@@ -15,7 +15,7 @@ export function syntheticInbox({body='missing-text', beforeBody, changedReadStat
   }));
 
   const client = Object.assign(new EventEmitter(), {
-    mailbox:{uidValidity:777n,uidNext:3,readOnly:true},
+    mailbox:{uidValidity,uidNext,readOnly:true},
     connect:async()=>{},
     close:()=>{},
     getMailboxLock:async()=>({release(){}}),
