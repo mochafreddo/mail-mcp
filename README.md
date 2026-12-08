@@ -62,7 +62,7 @@ Each step is its own state; report which one was reached. Pushing source is not 
 2. Built: on the operator's Mac (see "Frozen backend and separate workflow"), run `mise install`, `pnpm install --frozen-lockfile`, then `MAIL_MCP_BUILD_CONFIG=<this version's config> pnpm run build:backend` and `pnpm run build:workflow`. Record the commit SHA with the printed `manifestSha256`, `helperSha256` and workflow `treeSha256` in the private operator log.
 3. Installed: copy the backend stage to `installRoot` and the workflow stage to its own new directory, then run `<installRoot>/MailMcpBridge --verify-installed`, which must print `RELEASE_INTEGRITY_OK`.
 4. Keychain authorized: a rebuilt helper does not inherit Keychain permission. Run `<installRoot>/MailMcpBridge --user-authorize` in a terminal and approve the existing item in the macOS dialog yourself, then confirm noninteractive access with `--keychain-check`, which must report `KEYCHAIN_READ_STAGE_OK` and exit 0.
-5. Activated: stop the previous version so the two never run concurrently, then point the parent agent at the new version. The monitor command is `MAIL_MCP_CONFIG=<this version's config> <workflow dir>/node <workflow dir>/src/workflow-command.js` with one JSON request on stdin (`status`, `next`, `reserve`, `accepted`, `not-sent`, `skip`); on-demand reads use the MCP server `<installRoot>/MailMcpBridge <accountId>`, which exposes `mail_list`, `mail_search` and `mail_fetch`.
+5. Activated: stop the previous version so the two never run concurrently, then point the parent agent at the new version. The monitor command is `MAIL_MCP_CONFIG=<this version's config> <workflow dir>/node <workflow dir>/src/workflow-command.js --monitor-evidence` with one JSON request on stdin (`status`, `next`, `reserve`, `accepted`, `not-sent`, `skip`). Collect the stderr evidence and keep stdout out of logs. On-demand reads use the MCP server `<installRoot>/MailMcpBridge <accountId>`, which exposes `mail_list`, `mail_search` and `mail_fetch`.
 6. Verified live: for a version-1 conversion, follow the post-activation smoke check below. For a version-2 upgrade, run `{"action":"status"}`, then one `next` tick, and confirm the cursor and delivery bookkeeping advance as expected.
 
 To roll back to a previous version-2 release, activate its workflow directory and config file, which names its `installRoot`. The previous release resumes from the latest cursor and delivery history at `statePath`. A rebuilt previous release needs its own Keychain authorization. For a return to version 1, follow the hash check below.
@@ -91,7 +91,25 @@ Do steps 1 to 3 before the checklist's Built step, then do steps 4 and 5 after K
 
    For each v1 `accepted` entry, verify its `messageId` as the provider's original acceptance reference. Match its legacy delivery ID against the SHA-256 of `JSON.stringify([account, 'INBOX', uidValidity, uid])` for UIDs after `baselineUid` through `afterUid`. Require exactly one distinct UID for each entry and distinct v2 delivery IDs. Keep all accepted entries in their original order. Use the v2 delivery ID defined above and set `acceptanceRefHash` to the SHA-256 of the exact original reference string. Stop on a missing or ambiguous match, duplicate ID, or unconfirmed reference. Keep the original references in the owner-only snapshot.
 
-5. Before activation, compare the complete candidate with the reviewed snapshot and configuration. Verify version, account, INBOX, receipt boundary, the full cursor, empty pending state, and the full ordered acceptance collection, including both hashes in every entry. Under the approved cutover, recheck the snapshot hash under the v1 state lock and publish the candidate atomically to the new `statePath` without overwriting an existing file. Verify that the published state is a regular, user-owned file with mode `0600` and record its SHA-256 privately. Use `resume-only` and run the v2 `status` request. Require `READY` and the exact copied cursor. The `status` response checks the runtime's state contract and cursor. Compare the acceptance collection in the file separately.
+   Put the reviewed UID and original provider reference pairs in a private JSON file containing one array of objects with `uid` and `messageId` fields. Use an empty array if there are no acceptances. Run the offline preparation command from the repository root. The command verifies the snapshot SHA-256, identity, boundary, and the exact correspondence between the supplied pairs and the v1 acceptance collection. It emits one v2 candidate on stdout and uses the config only for validation. Set `snapshot_sha` to the independently recorded digest from step 2 and use a fresh candidate path in an owner-only directory.
+
+   ```sh
+   (
+     umask 077
+     set -o pipefail
+     set -o noclobber
+     jq -n --rawfile snapshot "$v1_snapshot" --arg snapshotSha256 "$snapshot_sha" \
+       --slurpfile receipts "$verified_receipts" \
+       'if ($receipts | length) == 1 then
+          {snapshot: $snapshot, snapshotSha256: $snapshotSha256, confirmedAcceptances: $receipts[0]}
+        else error("expected one receipt array") end' |
+       MAIL_MCP_CONFIG="$v2_config" node src/typed/prepare-v1-cutover.ts > "$candidate"
+   )
+   ```
+
+   Use the candidate only if the command exits zero. Keep the snapshot, receipt pairs, and candidate out of logs.
+
+5. Before activation, compare the complete candidate with the reviewed snapshot and configuration. Verify version, account, INBOX, receipt boundary, the full cursor, empty pending state, and the full ordered acceptance collection, including both hashes in every entry. Under the approved cutover, recheck the snapshot hash under the v1 state lock and use [v2 state transfer](#offline-state-migration-and-rollback-preparation) with the reviewed candidate as the source to publish it atomically at the new `statePath`. Verify that the published state is a regular, user-owned file with mode `0600` and record its SHA-256 privately. Use `resume-only` and run the v2 `status` request. Require `READY` and the exact copied cursor. The `status` response checks the runtime's state contract and cursor. Compare the acceptance collection in the file separately.
 
 ### Smoke check after activation
 
