@@ -4,6 +4,7 @@ import {readRuntimeConfig,configDigest} from './runtime-config.ts';
 export const RUNTIME_CONFIG=readRuntimeConfig();
 export const PUBLIC_ACCOUNT=RUNTIME_CONFIG.accountId;
 export const START_BOUNDARY=Object.freeze(RUNTIME_CONFIG.startBoundary);
+export const RECEIPT_START_MS=START_BOUNDARY.utc===null?-Infinity:Date.parse(START_BOUNDARY.utc);
 export const CONFIG_DIGEST=configDigest(RUNTIME_CONFIG);
 import {cursorSchema} from './state-contract.ts';
 export {uid,cursorSchema} from './state-contract.ts';
