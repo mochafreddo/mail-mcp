@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync} from 'node:fs';
+import fs, {mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -127,4 +129,174 @@ test('Codex refuses ambiguous tables and keeps a modified block', t => {
     }
     assert.equal(readFileSync(file, 'utf8'), source);
   }
+});
+
+for (const client of cases.slice(0, 2)) {
+  test(client[0] + ' replaces only the original receipt, even after the old executable disappears', t => {
+    const {options, file, bin} = setup(t, 'darwin', ...client);
+    const old = join(options.home, 'old');
+    writeFileSync(old, '', {mode: 0o700});
+    const original = {...options, verifiedServer: {command: old, args: ['old']}};
+    const replace = {...original, action: 'replace', replacement: options.verifiedServer};
+    assert.equal(changeRegistration(replace), 'absent');
+    assert.equal(existsSync(file), false);
+    assert.equal(changeRegistration(original), 'registered');
+    const before = readFileSync(file);
+    rmSync(old);
+    assert.equal(changeRegistration({...replace, confirmed: false}), 'cancelled');
+    assert.equal(changeRegistration({...replace, replacement: {command: old}}), 'unavailable');
+    assert.equal(changeRegistration({...replace, replacement: undefined}), 'invalid');
+    assert.equal(changeRegistration({...replace, registrationId: '11111111-1111-4111-8111-111111111111'}), 'conflict');
+    assert.deepEqual(readFileSync(file), before);
+    assert.equal(changeRegistration(replace), 'registered');
+    assert.equal(previewRemoval(options).status, 'owned');
+    assert.equal(previewRemoval(original).status, 'conflict');
+    const after = readFileSync(file);
+    assert.equal(changeRegistration(replace), 'conflict');
+    rmSync(bin);
+    assert.equal(changeRegistration({...options, action: 'replace', replacement: {command: process.execPath}}), 'unavailable');
+    assert.deepEqual(readFileSync(file), after);
+    assert.equal(changeRegistration({...options, action: 'remove'}), 'removed');
+    assert.equal(changeRegistration({...options, action: 'replace', replacement: {command: process.execPath}}), 'unavailable');
+    writeFileSync(bin, '', {mode: 0o700});
+    assert.equal(changeRegistration(replace), 'absent');
+    assert.equal(previewRemoval(options).status, 'absent');
+  });
+}
+
+test('Codex preserves quoted project paths and inline environment tables across retarget and removal', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[0]);
+  mkdirSync(dirname(file));
+  const before = String.raw`[projects."/Users/one/a.b #1"] # work
+trust_level = "trusted"
+[projects.'C:\Users\two\repo']
+trust_level = "untrusted"
+[mcp_servers.other]
+env = { A = "a,b } #", B = 'two', "THIRD" = "three" } # keep
+`;
+  writeFileSync(file, before);
+  assert.equal(changeRegistration(options), 'registered');
+  const replacement = {command: process.execPath, args: ['updated']};
+  assert.equal(changeRegistration({...options, action: 'replace', replacement}), 'registered');
+  assert.equal(changeRegistration({...options, action: 'remove', verifiedServer: replacement}), 'removed');
+  assert.equal(readFileSync(file, 'utf8'), before);
+  for (const extra of ['[mcp_servers."mail-mcp"]', '[projects."unterminated]', 'env = { X = "open"', 'env = { X = "a", X = "b" }']) {
+    writeFileSync(file, before + extra);
+    assert.ok(['conflict', 'invalid'].includes(changeRegistration(options)));
+    assert.equal(readFileSync(file, 'utf8'), before + extra);
+  }
+});
+
+function intercept(method, callback, run) {
+  const original = fs[method];
+  fs[method] = (...args) => callback(original, ...args);
+  syncBuiltinESMExports();
+  try {
+    return run();
+  } finally {
+    fs[method] = original;
+    syncBuiltinESMExports();
+  }
+}
+
+for (const action of ['register', 'replace', 'remove']) {
+  test(action + ' preserves a concurrent save at the final rename', t => {
+    const {options, file} = setup(t, 'darwin', ...cases[1]);
+    writeFileSync(file, '{}');
+    if (action !== 'register') assert.equal(changeRegistration(options), 'registered');
+    const saved = '{"newSetting":true}';
+    let injected = false;
+    const result = intercept('renameSync', (rename, from, to) => {
+      if (!injected && (from === file || to === file)) {
+        injected = true;
+        writeFileSync(file, saved);
+      }
+      return rename(from, to);
+    }, () => changeRegistration({...options, action, replacement: {command: process.execPath}}));
+    assert.equal(injected, true);
+    assert.equal(readFileSync(file, 'utf8'), saved);
+    assert.equal(result, 'conflict');
+    assert.equal(previewRemoval(options).status, 'absent');
+  });
+}
+
+for (const exists of [false, true]) {
+  test('an intervening file creation wins publication with existing settings = ' + exists, t => {
+    const {options, file} = setup(t, 'darwin', ...cases[1]);
+    if (exists) writeFileSync(file, '{"old":1}');
+    const result = intercept('linkSync', (link, from, to) => {
+      if (to === file) writeFileSync(file, '{"saved":true}', {flag: 'wx'});
+      return link(from, to);
+    }, () => changeRegistration(options));
+    assert.equal(result, 'conflict');
+    assert.deepEqual(JSON.parse(readFileSync(file)), {saved: true});
+    assert.equal(changeRegistration(options), 'registered');
+    assert.equal(JSON.parse(readFileSync(file)).saved, true);
+  });
+}
+
+for (const phase of ['claim', 'publish']) {
+  test('retry after process exit at ' + phase + ' preserves unrelated settings and one registration', t => {
+    const {options, file} = setup(t, 'darwin', ...cases[1]);
+    writeFileSync(file, '{"other":{"keep":true}}');
+    assert.equal(changeRegistration(options), 'registered');
+    const replacement = {command: process.execPath, args: ['updated']};
+    const request = {...options, action: 'replace', replacement};
+    const worker = `
+      import fs from 'node:fs';
+      import {syncBuiltinESMExports} from 'node:module';
+      import {changeRegistration} from './src/client-registration.js';
+      const [phase, file, input] = process.argv.slice(1);
+      const method = phase === 'claim' ? 'renameSync' : 'linkSync';
+      const original = fs[method];
+      fs[method] = (from, to) => {
+        original(from, to);
+        if ((phase === 'claim' ? from : to) === file) process.exit(23);
+      };
+      syncBuiltinESMExports();
+      changeRegistration(JSON.parse(input));
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', worker, phase, file, JSON.stringify(request)],
+      {cwd: new URL('../', import.meta.url), timeout: 10000});
+    assert.equal(child.status, 23);
+    assert.equal(previewRemoval(options).status, 'invalid');
+    assert.equal(changeRegistration({...request, confirmed: false}), 'cancelled');
+    assert.equal(changeRegistration({...request, registrationId: '11111111-1111-4111-8111-111111111111'}), 'conflict');
+    assert.equal(changeRegistration(request), phase === 'claim' ? 'registered' : 'conflict');
+    assert.equal(previewRemoval({...options, verifiedServer: replacement}).status, 'owned');
+    const config = JSON.parse(readFileSync(file));
+    assert.deepEqual(config.other, {keep: true});
+    assert.deepEqual(Object.keys(config.mcpServers), ['mail-mcp']);
+    assert.deepEqual(fs.readdirSync(options.home).sort(), ['.claude.json', 'claude']);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  });
+}
+
+test('an unsupported hard link leaves the original in place', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[1]);
+  const before = '{"other":true}';
+  writeFileSync(file, before);
+  const result = intercept('linkSync', () => { throw Object.assign(Error(), {code: 'ENOTSUP'}); },
+    () => changeRegistration(options));
+  assert.equal(result, 'invalid');
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(options.home).sort(), ['.claude.json', 'claude']);
+});
+
+test('replace does not restore the old registration over a deletion after publication', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[1]);
+  assert.equal(changeRegistration(options), 'registered');
+  const request = {...options, action: 'replace', replacement: {command: process.execPath}};
+  let deleted = false;
+  const status = intercept('linkSync', (link, from, to) => {
+    link(from, to);
+    if (!deleted && to === file) {
+      rmSync(file);
+      deleted = true;
+    }
+  }, () => changeRegistration(request));
+  assert.equal(deleted, true);
+  assert.equal(status, 'conflict');
+  assert.equal(changeRegistration(request), 'absent');
+  assert.equal(existsSync(file), false);
 });
