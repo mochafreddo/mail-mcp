@@ -35,22 +35,26 @@ export function catchupRead(connection:Pick<InboxConnection,'read'>) {
    return {mailbox:'INBOX',uidValidity:String(c.mailbox.uidValidity),uidNext:Number(c.mailbox.uidNext),startBoundary:{...START_BOUNDARY}};
   });
  }
- async function page(raw:unknown,{refreshSnapshot=false}={}) {
+ async function page(raw:unknown,{refreshSnapshot=false,requireComplete=false}={}) {
   const cursor=cursorSchema.parse(raw);
   if(refreshSnapshot && cursor.afterUid!==cursor.upperUid) throw new MailError('CURSOR_REJECTED');
   return connection.read(async (client,evidence)=>{
    const upperUid=upperBound(client,cursor,refreshSnapshot,evidence);
    const end=Math.min(upperUid,cursor.afterUid+PAGE_UID_SPAN);
    const window={uidValidity:cursor.uidValidity,afterUid:cursor.afterUid,upperUid:end};
-   let range=end===cursor.afterUid?null:`${cursor.afterUid+1}:${end}`;
-   if(range){
+   const eligible=new Set<number>();
+   if(end>cursor.afterUid){
     // IMAP SINCE has only day precision. Inspect INTERNALDATE first, then fetch headers only inside the receipt boundary.
+    const range=`${cursor.afterUid+1}:${end}`;
     const dates=await client.fetchAll(range,{internalDate:true},{uid:true});
     if(dates.length>PAGE_UID_SPAN||dates.some(m=>!uidInWindow(m.uid,window)))throw new MailError('RECEIVED_DATE_REQUIRED');
-    range=dates.filter(m=>insideReceiptBoundary(receivedDate(m))).map(m=>m.uid).join(',')||null;
+    for(const m of dates)if(insideReceiptBoundary(receivedDate(m)))eligible.add(m.uid);
    }
-   const rows=range?await client.fetchAll(range,{envelope:true,flags:true,size:true,internalDate:true},{uid:true}):[];
+   const rows=eligible.size?await client.fetchAll([...eligible].join(','),{envelope:true,flags:true,size:true,internalDate:true},{uid:true}):[];
    if(rows.length>PAGE_UID_SPAN || rows.some(m=>!uidInWindow(m.uid,window))) throw new MailError('CURSOR_REJECTED');
+   if(requireComplete&&(rows.length!==eligible.size||rows.some(m=>!eligible.has(m.uid)||!m.envelope||!m.flags))){
+    throw new MailError('IMAP_UNAVAILABLE');
+   }
    const messages=rows.sort((a,b)=>a.uid-b.uid).map(m=>{
     const date=receivedDate(m);
     if(!insideReceiptBoundary(date))throw new MailError('OUTSIDE_START_BOUNDARY');

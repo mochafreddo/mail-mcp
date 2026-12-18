@@ -5,10 +5,19 @@ import { PAGE_UID_SPAN,isBoundedUidWindow,uidInWindow } from './state-contract.t
 const account=z.literal(PUBLIC_ACCOUNT);
 const boundCursor=cursorSchema.refine(c=>c.uidValidity===RUNTIME_CONFIG.expectedUidValidity,'UIDVALIDITY mismatch');
 const window=boundCursor.refine(isBoundedUidWindow,'Window too wide');
+const searchCursor=boundCursor.safeExtend({incomplete:z.literal(true).optional()});
 const clean=z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/);
+const filters=z.object({
+ subject:clean.optional(),from:clean.optional(),unread:z.boolean().optional(),body:clean.optional(),
+ since:z.iso.date().optional(),before:z.iso.date().optional()
+}).strict().refine(f=>Object.keys(f).length>0,'At least one filter is required')
+ .refine(f=>!f.since||!f.before||f.since<f.before,'since must precede before');
 export const backendSchemas={
  list:z.object({account,inspect:z.boolean().optional(),cursor:boundCursor.optional(),refreshSnapshot:z.boolean().optional()}).strict().refine(i=>i.inspect===true?!i.cursor&&!i.refreshSnapshot:!!i.cursor,'Explicit cursor or inspect required'),
- search:z.object({account,window,limit:z.number().int().min(1).max(5).default(5),filters:z.object({subject:clean.optional(),from:clean.optional(),unread:z.boolean().optional()}).strict().refine(f=>Object.keys(f).length>0)}).strict(),
+ search:z.object({
+  account,window:window.optional(),cursor:searchCursor.optional(),
+  limit:z.number().int().min(1).max(5).default(5),filters
+ }).strict().refine(i=>!!i.window!==!!i.cursor,'Supply either window or cursor'),
  fetch:z.object({account,uid:z.number().int().min(1).max(4294967295),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity),window,snapshotUpperUid:cursorSchema.shape.upperUid.optional()}).strict().refine(i=>i.uidValidity===i.window.uidValidity&&uidInWindow(i.uid,i.window)&&(i.snapshotUpperUid??i.window.upperUid)>=i.window.upperUid,'UID outside window or window outside snapshot')
 };
 const address=z.object({name:z.string().max(256),address:z.string().max(320)}).strict();
@@ -26,4 +35,5 @@ const body=z.union([
  bodyBase.extend({text:z.string().max(10000),bodyBytes:z.number().int().min(0).max(65536),bodyMayBeTruncated:z.boolean()}),
  bodyBase.extend({text:z.null(),bodyUnavailable:z.literal('NO_TEXT_BODY'),bodyBytes:z.literal(0),bodyMayBeTruncated:z.literal(false)})
 ]);
-export const backendOutputs={list:z.union([inspect,page]),search:page,fetch:body};
+const search=page.extend({messages:z.array(message).max(5),nextCursor:searchCursor,coverage:z.enum(['more','exhausted','incomplete'])});
+export const backendOutputs={list:z.union([inspect,page]),search,fetch:body};
