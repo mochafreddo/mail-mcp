@@ -14,11 +14,16 @@ export type Cursor=z.infer<typeof cursorSchema>;
 export type MailMessage={uid:number;receivedAt:string;messageId?:string|null;date?:string|null;size?:number;from?:unknown[]};
 export type MailBody={uid:number;readStatePreserved:boolean;messageId?:string|null;date?:string|null;size?:number;from?:unknown[];[key:string]:unknown};
 export type MailPage={uidValidity:string;messages:MailMessage[];window:Cursor;nextCursor:Cursor;hasMore:boolean};
-export type MailAdapter={page(cursor:Cursor,options:{refreshSnapshot:boolean}):Promise<MailPage>;windowBody(input:{uid:number;uidValidity:string;window:Cursor;snapshotUpperUid?:number}):Promise<MailBody>};
+export type MailAdapter={
+  inspect():Promise<{uidValidity:string;uidNext:number}>;
+  page(cursor:Cursor,options:{refreshSnapshot:boolean}):Promise<MailPage>;
+  windowBody(input:{uid:number;uidValidity:string;window:Cursor;snapshotUpperUid?:number}):Promise<MailBody>;
+};
 type Store=<R>(action:(state:MailboxState,save:Save<MailboxState>)=>Promise<R>,file:string,options:{schema:typeof mailboxStateSchema;initial:()=>MailboxState})=>Promise<R>;
 type WorkflowOptions={mail?:MailAdapter;file?:string;store?:Store};
 export const initialMailboxState=():MailboxState=>({version:2,account:PUBLIC_ACCOUNT,mailbox:'INBOX',startBoundary:{...START_BOUNDARY},cursor:null,pending:null,delivered:[],accepted:[]});
 export const workflowRequest=z.discriminatedUnion('action',[
+  z.object({action:z.literal('activate')}).strict(),
   z.object({action:z.literal('init'),uidValidity:cursorSchema.shape.uidValidity,afterUid:z.literal(0)}).strict(),
   z.object({action:z.literal('next')}).strict(),
   z.object({action:z.literal('skip'),deliveryId:hash}).strict(),
@@ -35,6 +40,18 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
     const commit=async (candidate:MailboxState)=>{await save(mailboxStateSchema.parse(candidate));Object.assign(state,candidate);};
     if(!state.cursor&&RUNTIME_CONFIG.statePolicy==='resume-only')throw Error('MIGRATION_REQUIRED');
     if(request.action==='status')return {status:!state.cursor?'EXPLICIT_START_REQUIRED':state.pending?.phase==='uncertain'?'DELIVERY_RECONCILIATION_REQUIRED':'READY',account:PUBLIC_ACCOUNT,startBoundary:state.startBoundary,cursor:state.cursor,pending:state.pending?{deliveryId:state.pending.deliveryId,phase:state.pending.phase}:null};
+    if(request.action==='activate'){
+      if(!mail)throw Error('MCP_ADAPTER_REQUIRED');
+      const {uidValidity,uidNext}=await mail.inspect();
+      if(uidValidity!==RUNTIME_CONFIG.expectedUidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
+      if(state.cursor){
+        if(uidNext<=state.cursor.upperUid)throw Error('CURSOR_REJECTED');
+        return {status:state.pending?.phase==='uncertain'?'DELIVERY_RECONCILIATION_REQUIRED':'RESUMED',cursor:state.cursor};
+      }
+      const cursor={uidValidity,afterUid:uidNext-1,upperUid:uidNext-1};
+      await commit({...state,cursor});
+      return {status:'ACTIVATED',cursor};
+    }
     if(request.action==='init'){
       if(RUNTIME_CONFIG.statePolicy!=='initialize-empty')throw Error('MIGRATION_REQUIRED');
       if(request.uidValidity!==RUNTIME_CONFIG.expectedUidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
