@@ -2,10 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {prepareBundle, checkPayload, verifyPackage} from '../native/macos/package.mjs';
+import {prepareBundle, checkPayload, publishVerifiedPackage} from '../native/macos/package.mjs';
 import {fingerprints} from '../scripts/split-build.mjs';
 
 function fixture(t) {
@@ -62,15 +62,23 @@ test('macOS checks the built archive against the release manifest', {skip:proces
   const launcher = path.join(contents, 'MacOS/MailMCP');
   writeFileSync(launcher, 'original', {mode:0o755});
   const manifest = {version:'1.2.3', files:await fingerprints(payload)};
+  const staging = mkdtempSync(path.join(out, '.package-'));
   function build(name, location='/Library/MailMCP/1.2.3', version='1.2.3') {
-    const archive = path.join(out, name + '.pkg');
+    const archive = path.join(staging, name + '.pkg');
     execFileSync('/usr/bin/pkgbuild', ['--root', payload, '--component-plist', path.join(out, 'components.plist'),
       '--identifier', 'com.example.test', '--version', version, '--install-location', location, archive]);
     return archive;
   }
-  await verifyPackage(build('valid'), manifest);
-  await assert.rejects(verifyPackage(build('misplaced', '/Applications'), manifest), /PACKAGE_METADATA_REJECTED/);
-  await assert.rejects(verifyPackage(build('wrong-version', '/Library/MailMCP/1.2.3', '1.2.4'), manifest), /PACKAGE_METADATA_REJECTED/);
+  const published = path.join(out, 'manifest.json');
+  const valid = build('valid');
+  const original = readFileSync(valid);
+  async function rejectsArchive(archive, reason) {
+    await assert.rejects(publishVerifiedPackage(archive, manifest, out), reason);
+    assert.equal(existsSync(published), false);
+    assert.equal(existsSync(path.join(out, path.basename(archive))), false);
+  }
+  await rejectsArchive(build('misplaced', '/Applications'), /PACKAGE_METADATA_REJECTED/);
+  await rejectsArchive(build('wrong-version', '/Library/MailMCP/1.2.3', '1.2.4'), /PACKAGE_METADATA_REJECTED/);
 
   const extra = path.join(contents, 'extra');
   writeFileSync(extra, 'unexpected');
@@ -86,8 +94,11 @@ test('macOS checks the built archive against the release manifest', {skip:proces
   const missing = build('missing');
   writeFileSync(launcher, 'original', {mode:0o755});
   for (const archive of [added, altered, missing, unexpectedRoot]) {
-    await assert.rejects(verifyPackage(archive, manifest), /PACKAGE_PAYLOAD_REJECTED/);
+    await rejectsArchive(archive, /PACKAGE_PAYLOAD_REJECTED/);
   }
+  await publishVerifiedPackage(valid, manifest, out);
+  assert.deepEqual(readFileSync(path.join(out, 'valid.pkg')), original);
+  assert.deepEqual(JSON.parse(readFileSync(published, 'utf8')), manifest);
 });
 
 test('macOS launcher preserves MCP stdio and commits only confirmed matching profiles', {

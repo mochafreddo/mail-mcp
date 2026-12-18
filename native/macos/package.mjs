@@ -1,13 +1,14 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {chmodSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {chmodSync, linkSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {buildEmployee, fingerprints, SPLIT_VERSION} from '../../scripts/split-build.mjs';
 
 const installLocation = version => '/Library/MailMCP/' + version;
 
-export async function verifyPackage(archive, {version, files}) {
+export async function publishVerifiedPackage(archive, manifest, out) {
+  const {version, files} = manifest;
   using scratch = mkdtempDisposableSync(path.join(path.dirname(archive), 'verify-'));
   const expanded = path.join(scratch.path, 'expanded');
   execFileSync('/usr/sbin/pkgutil', ['--expand-full', archive, expanded]);
@@ -21,6 +22,8 @@ export async function verifyPackage(archive, {version, files}) {
   if (!isDeepStrictEqual(new Set(readdirSync(payload)), roots)) throw Error('PACKAGE_PAYLOAD_REJECTED');
   const actual = await fingerprints(payload);
   if (!isDeepStrictEqual(actual, files)) throw Error('PACKAGE_PAYLOAD_REJECTED');
+  linkSync(archive, path.join(out, path.basename(archive)));
+  writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest) + '\n', {flag:'wx'});
 }
 
 function file(name) {
@@ -106,11 +109,11 @@ if (import.meta.main) {
     'anchor apple generic and certificate leaf[subject.OU] = "' + team + '" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', app]);
   const files=await fingerprints(path.join(out,'payload'));
   const manifest={version,platform:'darwin',arch:process.arch,entry:'MailMCP.app/Contents/MacOS/MailMCP',changes,files};
-  const archive = path.join(out, 'MailMCP-' + version + '-' + arch + '.pkg');
+  using staging = mkdtempDisposableSync(path.join(out, '.package-'));
+  const archive = path.join(staging.path, 'MailMCP-' + version + '-' + arch + '.pkg');
   execFileSync('/usr/bin/pkgbuild', ['--root', path.join(out, 'payload'), '--ownership', 'recommended',
     '--component-plist', path.join(out, 'components.plist'), '--identifier', id + '.v' + version,
     '--version', version, '--install-location', installLocation(version),
     '--sign', installer, '--timestamp', archive]);
-  await verifyPackage(archive, manifest);
-  writeFileSync(path.join(out,'manifest.json'),JSON.stringify(manifest)+'\n',{flag:'wx'});
+  await publishVerifiedPackage(archive, manifest, out);
 }
