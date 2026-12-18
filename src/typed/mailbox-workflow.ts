@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { cursorSchema,duplicateKey } from '../mail-protocol.js';
 import { withStateStore } from './atomic-store.ts';
-import { PUBLIC_ACCOUNT,START_BOUNDARY,RUNTIME_CONFIG } from '../mail-protocol.js';
+import { PUBLIC_ACCOUNT,START_BOUNDARY,RECEIPT_START_MS,RUNTIME_CONFIG } from '../mail-protocol.js';
 import type { Save } from './atomic-store.ts';
 export const MAILBOX_STATE=RUNTIME_CONFIG.statePath;
 export const mailboxStateSchema=createStateSchema(RUNTIME_CONFIG);
@@ -85,7 +85,7 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
       if(result.hasMore!==(afterUid<upperUid))throw Error('CURSOR_REJECTED');
       if(result.hasMore&&afterUid===state.cursor.afterUid)throw Error('CURSOR_REJECTED');
       if(rows.some(m=>typeof m.receivedAt!=='string'||!Number.isFinite(Date.parse(m.receivedAt))))throw Error('RECEIVED_DATE_REQUIRED');
-      const eligible=rows.filter(m=>Date.parse(m.receivedAt)>=Date.parse(state.startBoundary.utc));
+      const eligible=rows.filter(m=>Date.parse(m.receivedAt)>=RECEIPT_START_MS);
       const deliveryId=(item:MailMessage)=>mailDeliveryId(PUBLIC_ACCOUNT,result.uidValidity,item.uid);
       if(eligible.some(item=>acceptedIds.has(deliveryId(item))))throw Error('DELIVERY_RECONCILIATION_REQUIRED');
       const first=eligible.find(item=>{const key=duplicateKey(item);return !key||!state.delivered.includes(key);});

@@ -1,7 +1,7 @@
 import type {FetchMessageObject} from 'imapflow';
 import { MailError, readTextBody, summary, type ReadClient } from './mail.ts';
 import type { InboxConnection, SelectionEvidence } from './inbox-connection.ts';
-import { cursorSchema,START_BOUNDARY,RUNTIME_CONFIG } from './mail-protocol.ts';
+import { cursorSchema,START_BOUNDARY,RECEIPT_START_MS,RUNTIME_CONFIG } from './mail-protocol.ts';
 import { PAGE_UID_SPAN,isBoundedUidWindow,uidInWindow } from './state-contract.ts';
 import { ContinuityError } from './external-errors.ts';
 export { PAGE_UID_SPAN } from './state-contract.ts';
@@ -11,7 +11,7 @@ function receivedDate(message:Pick<FetchMessageObject,'internalDate'>):Date {
  if(!(date instanceof Date)||!Number.isFinite(date.getTime()))throw new MailError('RECEIVED_DATE_REQUIRED');
  return date;
 }
-const insideReceiptBoundary=(date:Date)=>date.getTime()>=Date.parse(START_BOUNDARY.utc);
+const insideReceiptBoundary=(date:Date)=>date.getTime()>=RECEIPT_START_MS;
 
 function upperBound(client:ReadClient,cursor:ReturnType<typeof cursorSchema.parse>,refreshSnapshot:boolean,evidence:SelectionEvidence){
  const uidValidityMatches=client.mailbox.uidValidity==null?null:String(client.mailbox.uidValidity)===cursor.uidValidity;
@@ -51,7 +51,11 @@ export function catchupRead(connection:Pick<InboxConnection,'read'>) {
    }
    const rows=range?await client.fetchAll(range,{envelope:true,flags:true,size:true,internalDate:true},{uid:true}):[];
    if(rows.length>PAGE_UID_SPAN || rows.some(m=>!uidInWindow(m.uid,window))) throw new MailError('CURSOR_REJECTED');
-   const messages=rows.sort((a,b)=>a.uid-b.uid).map(m=>({...summary(m),receivedAt:m.internalDate instanceof Date?m.internalDate.toISOString():null}));
+   const messages=rows.sort((a,b)=>a.uid-b.uid).map(m=>{
+    const date=receivedDate(m);
+    if(!insideReceiptBoundary(date))throw new MailError('OUTSIDE_START_BOUNDARY');
+    return {...summary(m),receivedAt:date.toISOString()};
+   });
    if(new Set(messages.map(m=>m.uid)).size!==messages.length) throw new MailError('CURSOR_REJECTED');
    return {mailbox:'INBOX',uidValidity:cursor.uidValidity,messages,window,
     nextCursor:{uidValidity:cursor.uidValidity,afterUid:end,upperUid},hasMore:end<upperUid};
