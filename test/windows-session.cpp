@@ -49,9 +49,10 @@ int main() {
     rejects([] { parse({L"--repair", L"another"}); }, "COMMAND_REJECTED");
     rejects([] { parse({L"--setup", L"a b"}); }, "COMMAND_REJECTED");
     rejects([] { parse({L"--require"}); }, "COMMAND_REJECTED");
-    checkClient(100, 100, true);
-    rejects([] { checkClient(100, 101, true); }, "PIPE_REJECTED");
-    rejects([] { checkClient(100, 100, false); }, "PIPE_REJECTED");
+    checkPeer(100, 100, true);
+    rejects([] { checkPeer(0, 0, true); }, "PIPE_REJECTED");
+    rejects([] { checkPeer(100, 101, true); }, "PIPE_REJECTED");
+    rejects([] { checkPeer(100, 100, false); }, "PIPE_REJECTED");
     for (auto cmd : {setup, confirm, repair, parse({})}) {
         Fixture os;
         rejects([&] { runDesktop(os, cmd); }, "APPLICATION_ISOLATION_REQUIRED");

@@ -6,6 +6,14 @@ Keep the Windows release on hold. A signed launcher and a per-user credential do
 
 The [portable broker](../native/windows/broker.h) implements the connection lifetime and admission rules for synthetic tests. It has no Windows service host, installer, authenticated transport or production identity adapter yet. Keep both the installer platform check and the launcher's `APPLICATION_ISOLATION_REQUIRED` restriction. The only existing credential operation allowed in the desktop launcher is confirmed legacy removal. Never import an employee-logon credential into the service.
 
+### Check a local pipe peer
+
+Use the [Windows peer checks](../native/windows/pipe-peer.h) only on a fresh local pipe with `PIPE_REJECT_REMOTE_CLIENTS` and a local `\\.\pipe\` path. Acquire the expected process handles independently before the connection. Keep them open through the request with query and synchronization rights. Never open the expected process from a PID reported by the pipe or request.
+
+On the client, call `verifyServicePeer` before sending anything. On a service thread without an impersonation token, read one complete request. Give that thread exclusive use of the connection. Call `verifyRequestPeer` before another read or reconnect. Supply the employee SID from protected approval. Windows [impersonates the sender of the last message read](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-impersonatenamedpipeclient). The check opens that token, reverts immediately, and returns its user SID only if the SID and live client match. A failed revert terminates the process.
+
+Use the result only for `observed.employeeSid`. A matching endpoint PID cannot rule out a duplicated handle or relay. Keep every other admission requirement independent, including channel verification and caller isolation.
+
 ### Required Windows implementation
 
 1. Have an administrator install the signed, versioned local service with a dedicated restricted identity and demand start. Grant approved clients start access only. Do not run it at boot or schedule polling. Start it for the first connection, expire a startup with no connection, and exit after the last request finishes, including on denial or failure. A connection racing shutdown must open a new instance after the old one has stopped. Never replay a mutation on an ambiguous disconnect.
@@ -53,4 +61,4 @@ Use a disposable account and the [shared setup procedure](employee-setup.md). Ke
 
 ## Run synthetic checks
 
-Run `node --test test/windows-package.test.js`. On macOS, run `node --test test/windows-portable.test.js` for the C++20 session and broker tests. The Windows build runs both tests and `test/windows-native.cpp` for the JSON exchange. Windows CI also checks that the unsigned launcher refuses employee sessions. These tests leave Windows signature validation, the native prompt, DPAPI, pipe transport, and real credential operations for Windows verification.
+Run `node --test test/windows-package.test.js`. On macOS, run `node --test test/windows-portable.test.js` for the C++20 session and broker tests. The Windows build runs both tests, `test/windows-peer.cpp` for a same-process local pipe, and `test/windows-native.cpp` for the JSON exchange. Windows CI also checks that the unsigned launcher refuses employee sessions. The pipe test rejects the wrong process on each side, a wrong SID, and anonymous access. Verify separate service and client processes, Windows signatures, the native prompt, DPAPI, and real credential operations on a device.
