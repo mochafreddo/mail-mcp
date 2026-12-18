@@ -9,7 +9,7 @@
 #include <cstdio>
 #include <memory>
 #include <string_view>
-#include "session.h"
+#include "pipe-peer.h"
 #include "integrity.h"
 #include "vault.h"
 
@@ -17,15 +17,7 @@ std::wstring userSid() {
     HANDLE raw{};
     winrt::check_bool(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw));
     winrt::handle token(raw);
-    DWORD size{};
-    GetTokenInformation(raw, TokenUser, nullptr, 0, &size);
-    std::vector<BYTE> data(size);
-    winrt::check_bool(GetTokenInformation(raw, TokenUser, data.data(), size, &size));
-    LPWSTR sid{};
-    winrt::check_bool(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(data.data())->User.Sid, &sid));
-    std::wstring result(sid);
-    LocalFree(sid);
-    return result;
+    return tokenUserSid(token.get());
 }
 
 winrt::handle privatePipe(const std::wstring& name) {
@@ -87,9 +79,7 @@ std::wstring exchangeWithNode(const fs::path& root, const Command& cmd, const Cr
             require(error == ERROR_PIPE_LISTENING && GetTickCount64() < deadline &&
                     WaitForSingleObject(process.get(), 10) == WAIT_TIMEOUT, "PIPE_FAILED");
         }
-        ULONG client{};
-        require(GetNamedPipeClientProcessId(pipe.get(), &client), "PIPE_REJECTED");
-        checkClient(GetProcessId(process.get()), client, WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT);
+        verifyClientPeer(pipe, process);
         auto line = packet(item);
         line += '\n';
         DWORD sent{};
