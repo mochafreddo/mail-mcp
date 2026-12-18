@@ -1,5 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, writeFileSync, unlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import metadata from '../package.json' with { type: 'json' };
 
@@ -23,6 +26,10 @@ export function prepare(input) {
       !['codex', 'claude-code', 'claude-desktop', 'cursor', 'other'].includes(agent) ||
       !steps.has(stage) ||
       !['EACCES', 'EPERM', 'ENOENT', 'ETIMEDOUT', 'AUTH_FAILED', 'IMAP_UNAVAILABLE',
+        'KEYCHAIN_UNAVAILABLE', 'DISCOVERY_FAILED', 'CREDENTIAL_REJECTED', 'UNTRUSTED_MANIFEST',
+        'PLATFORM_UNVERIFIED', 'INVALID_LAUNCHER', 'CLIENT_UNAVAILABLE', 'INTEGRITY_REJECTED',
+        'RELEASE_REJECTED', 'CHECK_FAILED', 'LAUNCHER_FAILED', 'RECOVERY_REQUIRED', 'REGISTRATION_CONFLICT',
+        'CONFIRMATION_STALE', 'INSTALLATION_CONFLICT', 'WRONG_RELEASE', 'SETUP_REJECTED',
         'SESSION_CLOSED', 'REQUEST_OR_OUTPUT_REJECTED', 'UNKNOWN'].includes(code)) return invalid;
 
   const title = `Mail MCP ${stage} failure on ${os} (${code})`;
@@ -58,18 +65,24 @@ function issueURL(issue) {
   return issue.html_url;
 }
 
-export async function report(input, approve, request = github) {
+export async function report(input, approve, request = github, home = request === github ? homedir() : undefined) {
   const draft = prepare(input);
   if (draft.status !== 'draft') return draft;
   const { title, body } = draft;
+  const uncertain = { status: 'unknown', destination };
+  const directory = home && join(home, '.mail-mcp');
+  const key = createHash('sha256').update(JSON.stringify({ title, body })).digest('hex');
+  const marker = directory && join(directory, 'report-' + key);
+  const reserved = () => marker && lstatSync(marker, { throwIfNoEntry: false });
   const query = `repo:${repo} is:issue in:title "${title}"`;
   try {
     const result = request(`search/issues?q=${encodeURIComponent(query)}`);
-    if (result.incomplete_results !== false || result.total_count !== result.items.length) return draft;
+    if (result.incomplete_results !== false || result.total_count !== result.items.length) return reserved() ? uncertain : draft;
     if (result.items.length) return { status: 'duplicates', urls: result.items.map(issueURL) };
   } catch {
-    return draft;
+    return reserved() ? uncertain : draft;
   }
+  if (reserved()) return uncertain;
 
   const challenge = randomUUID();
   const preview = { destination, title, body, challenge };
@@ -77,10 +90,21 @@ export async function report(input, approve, request = github) {
   if (answer !== `POST ${challenge}` || preview.destination !== destination ||
       preview.title !== title || preview.body !== body) return { status: 'cancelled' };
 
-  const uncertain = { status: 'unknown', destination };
+  if (marker) {
+    try {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (realpathSync(directory) !== directory) return draft;
+      writeFileSync(marker, '', { flag: 'wx', mode: 0o600, flush: true });
+    } catch (error) {
+      return error.code === 'EEXIST' ? uncertain : draft;
+    }
+  }
   try {
     const created = request(endpoint, { title, body });
-    if (created.rejected === true) return draft;
+    if (created.rejected === true) {
+      if (marker) unlinkSync(marker);
+      return draft;
+    }
     const url = issueURL(created);
     const saved = request(`${endpoint}/${created.number}`);
     if (issueURL(saved) !== url || saved.title !== title || saved.body !== body) return uncertain;

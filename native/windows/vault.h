@@ -1,4 +1,7 @@
 #pragma once
+#include <chrono>
+#include <format>
+#include <sstream>
 #include <wincred.h>
 #include <winrt/Windows.Data.Json.h>
 
@@ -7,7 +10,40 @@ using winrt::hstring;
 constexpr wchar_t target[] = L"MailMcp/Bizmeka/employee/v1";
 constexpr wchar_t owner[] = L"MailMcp dedicated IMAP v1";
 
-std::wstring validatedProfile(const JsonObject& profile, const std::wstring& username) {
+std::wstring displayBoundary(const IJsonValue& boundary) {
+    require(boundary.ValueType() == JsonValueType::Object, "PROFILE_REJECTED");
+    auto fields = boundary.GetObject();
+    require(fields.Size() == 3 && fields.HasKey(L"date") && fields.HasKey(L"utc") &&
+            fields.HasKey(L"timeZone"), "PROFILE_REJECTED");
+    if (fields.GetNamedValue(L"date").ValueType() == JsonValueType::Null) {
+        require(fields.GetNamedValue(L"utc").ValueType() == JsonValueType::Null &&
+                fields.GetNamedString(L"timeZone") == L"UTC", "PROFILE_REJECTED");
+        return L"전체 이력";
+    }
+    require(fields.GetNamedValue(L"utc").ValueType() == JsonValueType::String &&
+            fields.GetNamedValue(L"timeZone").ValueType() == JsonValueType::String &&
+            fields.GetNamedValue(L"date").ValueType() == JsonValueType::String, "PROFILE_REJECTED");
+    auto date = fields.GetNamedString(L"date");
+    auto zone = fields.GetNamedString(L"timeZone");
+    auto utc = winrt::to_string(fields.GetNamedString(L"utc"));
+    auto name = winrt::to_string(zone);
+    require(date.size() == 10 && utc.size() == 24 && !name.empty() && name.size() <= 256 &&
+            name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_+.-") == std::string::npos,
+            "PROFILE_REJECTED");
+    try {
+        std::chrono::sys_seconds instant;
+        std::istringstream input(utc.substr(0, 19));
+        input >> std::chrono::parse("%FT%T", instant);
+        require(!input.fail() && std::format("{:%FT%T}.000Z", instant) == utc, "PROFILE_REJECTED");
+        auto local = std::chrono::locate_zone(name)->to_local(instant);
+        require(std::format("{:%FT%T}", local) == winrt::to_string(date) + "T00:00:00", "PROFILE_REJECTED");
+    } catch (const std::exception&) {
+        throw "PROFILE_REJECTED";
+    }
+    return std::wstring(date.c_str()) + L" 00:00 (" + zone.c_str() + L")";
+}
+
+void checkProfileOwner(const JsonObject& profile, const std::wstring& username) {
     auto generation = profile.GetNamedString(L"uidValidity");
     std::wstring uid(generation.c_str(), generation.size());
     require(profile.Size() == 3 && profile.GetNamedString(L"username") == hstring(username) &&
@@ -16,6 +52,11 @@ std::wstring validatedProfile(const JsonObject& profile, const std::wstring& use
     auto boundary = profile.GetNamedValue(L"startBoundary");
     require(boundary.ValueType() == JsonValueType::Object || boundary.ValueType() == JsonValueType::Null,
             "PROFILE_REJECTED");
+}
+
+std::wstring validatedProfile(const JsonObject& profile, const std::wstring& username) {
+    checkProfileOwner(profile, username);
+    displayBoundary(profile.GetNamedValue(L"startBoundary"));
     return std::wstring(profile.Stringify().c_str());
 }
 
@@ -37,7 +78,7 @@ struct ProtectedBytes {
     }
 };
 
-std::optional<Credential> readCredential() {
+std::optional<Credential> readLegacyForRemoval() {
     PCREDENTIALW raw = nullptr;
     if (!CredReadW(target, CRED_TYPE_GENERIC, 0, &raw)) {
         if (GetLastError() == ERROR_NOT_FOUND) return std::nullopt;
@@ -60,9 +101,9 @@ std::optional<Credential> readCredential() {
     auto password = json.GetNamedString(L"password");
     require(json.Size() == 3 && username == hstring(raw->UserName) && !username.empty() &&
             !password.empty(), "CREDENTIAL_REJECTED");
-    Login login{std::wstring(username.c_str()), std::wstring(password.c_str())};
-    auto profile = validatedProfile(json.GetNamedObject(L"profile"), login.username);
-    return Credential{std::move(login), std::move(profile)};
+    Login login{std::wstring(username.c_str(), username.size()), {}};
+    checkProfileOwner(json.GetNamedObject(L"profile"), login.username);
+    return Credential{std::move(login), L"null"};
 }
 
 void writeCredential(const Credential& value) {
@@ -97,7 +138,7 @@ Login promptLogin() {
         CREDUI_FLAGS_GENERIC_CREDENTIALS | CREDUI_FLAGS_ALWAYS_SHOW_UI | CREDUI_FLAGS_DO_NOT_PERSIST);
     Login login{name, password};
     SecureZeroMemory(password, sizeof password);
-    if (code == ERROR_CANCELLED) throw "CANCELLED";
+    if (code == ERROR_CANCELLED) throw "USER_CANCELLED";
     require(code == NO_ERROR && !login.password.empty() &&
             login.username.find_first_of(L" \r\n\t\\") == std::wstring::npos &&
             login.username.find(L'@') != std::wstring::npos, "INPUT_REJECTED");

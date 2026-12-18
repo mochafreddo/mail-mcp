@@ -18,6 +18,10 @@ struct Fixture {
     void lockChanges() { locked = true; }
     auto read() { ++reads; step("denied"); return item; }
     Login prompt() { step("cancel"); return supplied; }
+    bool confirmExisting(const std::wstring& name, const std::wstring& profile) {
+        assert(locked && name == prior.login.username && profile == prior.profile);
+        return confirmed;
+    }
     bool confirmRemoval(const std::wstring& name) { assert(name == prior.login.username); return confirmed; }
     void remove() { assert(locked); ++removals; item.reset(); }
     void write(const Credential& next) { assert(locked); ++writes; item = next; }
@@ -38,6 +42,8 @@ void rejects(F f, std::string_view code) {
 
 int main() {
     auto setup = parse({L"--setup", L"e30"});
+    auto confirm = parse({L"--confirm-existing"});
+    rejects([] { parse({L"--confirm-existing", L"another"}); }, "COMMAND_REJECTED");
     auto repair = parse({L"--repair"});
     auto remove = parse({L"--remove-credential"});
     rejects([] { parse({L"--repair", L"another"}); }, "COMMAND_REJECTED");
@@ -46,7 +52,15 @@ int main() {
     checkClient(100, 100, true);
     rejects([] { checkClient(100, 101, true); }, "PIPE_REJECTED");
     rejects([] { checkClient(100, 100, false); }, "PIPE_REJECTED");
-    for (auto cmd : {setup, repair, remove, parse({})}) {
+    for (auto cmd : {setup, confirm, repair, parse({})}) {
+        Fixture os;
+        rejects([&] { runDesktop(os, cmd); }, "APPLICATION_ISOLATION_REQUIRED");
+        assert(!os.reads && !os.locked && !os.starts && !os.writes && !os.removals);
+    }
+    Fixture legacy;
+    runDesktop(legacy, remove);
+    assert(legacy.reads == 1 && legacy.removals == 1 && !legacy.item);
+    for (auto cmd : {setup, confirm, repair, remove, parse({})}) {
         Fixture os;
         os.fail = "integrity";
         rejects([&] { run(os, cmd); }, "integrity");
@@ -63,6 +77,13 @@ int main() {
     }
     Fixture os;
     rejects([&] { run(os, setup); }, "ALREADY_CONFIGURED");
+    os.fail = "cancel";
+    os.confirmed = false;
+    rejects([&] { run(os, confirm); }, "USER_CANCELLED");
+    os.confirmed = true;
+    run(os, confirm);
+    assert(!os.starts && !os.writes && !os.removals);
+    os.fail = "";
     os.supplied.username = L"other@example.invalid";
     rejects([&] { run(os, repair); }, "ACCOUNT_MISMATCH");
     assert(!os.starts);
@@ -74,13 +95,14 @@ int main() {
     run(os, repair);
     assert(os.writes == 1 && os.item->profile == prior.profile && os.item->login.password == L"replacement");
     os.confirmed = false;
-    rejects([&] { run(os, remove); }, "CANCELLED");
+    rejects([&] { run(os, remove); }, "USER_CANCELLED");
     assert(!os.removals);
     os.confirmed = true;
     run(os, remove);
     run(os, remove);
     assert(!os.item && os.removals == 1);
     rejects([&] { run(os, parse({})); }, "SETUP_REQUIRED");
+    rejects([&] { run(os, confirm); }, "SETUP_REQUIRED");
     run(os, setup);
     run(os, parse({}));
     assert(os.starts == 4 && os.writes == 2 && os.item->profile == prior.profile);

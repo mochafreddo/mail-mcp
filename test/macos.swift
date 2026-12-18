@@ -58,6 +58,9 @@ struct TestLauncher {
         try execute(setup)
         precondition(stored?.profile.username == address && stored?.profile.uidValidity == "123")
         try reject(.exists) { try execute(setup) }
+        try reject(.cancelled) { try execute(["--confirm-existing"], approved: false) }
+        try execute(["--confirm-existing"])
+        precondition(writes == 1)
         try reject(.cancelled) { try execute(repair, interrupted: true) }
         try reject(.cancelled) { try execute(repair, approved: false) }
         try reject(.discovery) { try execute(repair, replacement: "wrong") }

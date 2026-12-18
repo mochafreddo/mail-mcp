@@ -118,3 +118,34 @@ test('a definitive posting refusal leaves the sanitized draft', async () => {
   const result = await report(runtime, yes, (path, payload) => payload ? { rejected: true } : empty);
   assert.deepEqual(result, prepare(runtime));
 });
+
+test('a second session cannot re-post an uncertain submission while search is stale', async t => {
+  const {mkdtempSync,rmSync,realpathSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const home=mkdtempSync(join(realpathSync(tmpdir()),'mail-report-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  let writes=0;
+  const tracker=(_path,payload)=>{
+    if (!payload) return empty;
+    writes++;
+    throw Error('timeout');
+  };
+  for (let attempt=0;attempt<2;attempt++) {
+    assert.equal((await report(setup,yes,tracker,home)).status,'unknown');
+  }
+  assert.equal(writes,1);
+});
+
+test('failed duplicate search cannot turn a reserved submission back into a draft',async t=>{
+  const {mkdtempSync,rmSync,realpathSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const home=mkdtempSync(join(realpathSync(tmpdir()),'mail-report-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const tracker=(_path,payload)=>{if(payload)throw Error('timeout');return empty;};
+  assert.equal((await report(setup,yes,tracker,home)).status,'unknown');
+  for(const request of [()=>{throw Error('offline');},()=>({...empty,incomplete_results:true}),()=>empty]){
+    assert.equal((await report(setup,assert.fail,request,home)).status,'unknown');
+  }
+});

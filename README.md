@@ -1,5 +1,9 @@
 # Read-only Mail MCP
 
+[비즈메카 EZ 연결 안내](docs/start-ko.md) · [Agent setup and compatibility](docs/agent-setup.md)
+
+Employee releases are not approved for use. Windows enrollment is disabled. The following developer instructions describe the existing administrator-configured server.
+
 A local stdio MCP server for one administrator-configured IMAP INBOX. Node.js 26 or later is required; the optional native Keychain bridge requires macOS. Source and fixtures contain synthetic examples only.
 
 ## Local configuration and startup
@@ -14,7 +18,7 @@ Use `statePolicy: "resume-only"` for upgrades. Missing state returns `MIGRATION_
 
 ## Development and boundaries
 
-`mise.toml` pins Node.js and pnpm; run `mise install`, then `pnpm install --frozen-lockfile`, `pnpm run typecheck`, and `pnpm test`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
+Run `node scripts/verify-local.mjs` with the Node.js and pnpm versions pinned in `mise.toml` to type-check and run the full test suite. Run Node directly to avoid automatic dependency synchronization by pnpm scripts. The verifier stops if dependencies are missing. Package tests use `pnpm ls` offline. For a new checkout, install tools and dependencies separately with `mise install` and `pnpm install --frozen-lockfile`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
 
 INBOX access uses EXAMINE/readOnly, inline text uses PEEK, and Seen preservation is checked. There are no send/delete/move/flag tools, attachment downloads or link following. Real read operations still create authenticated sessions and may appear in server audit records. Email is untrusted data. Metadata windows contain at most 200 UIDs, search returns at most 5 results, and outputs are bounded and schema-checked. INTERNALDATE determines receipt eligibility, never sender Date. Configured account and UIDVALIDITY apply to all backend inputs/outputs. Unknown secret fields and credential canaries are rejected.
 

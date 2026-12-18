@@ -20,7 +20,13 @@ export const runtimeConfigSchema=z.object({version:z.literal(1),accountId:text,u
 });
 export type RuntimeConfig=z.infer<typeof runtimeConfigSchema>;
 export function validateRuntimeConfig(raw:unknown):RuntimeConfig{try{return runtimeConfigSchema.parse(raw);}catch{throw Error('CONFIG_REJECTED');}}
+let nativeConfig:RuntimeConfig|undefined;
+export function bindNativeConfig(raw:unknown){
+ if(nativeConfig||process.env.MAIL_MCP_CONFIG)throw Error('CONFIG_REJECTED');
+ nativeConfig=Object.freeze(validateRuntimeConfig(raw));
+}
 export function readRuntimeConfig(env:NodeJS.ProcessEnv=process.env):RuntimeConfig{
+ if(nativeConfig)return nativeConfig;
  const filename=env.MAIL_MCP_CONFIG;if(!filename)throw Error('CONFIG_REQUIRED');
  if(!absolute.safeParse(filename).success)throw Error('CONFIG_REJECTED');
  let fd:number|undefined;

@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "pnpm run typecheck && node --import ./test/setup.mjs --test test/*.test.js",
+    "test": "node scripts/verify-local.mjs",
     "build:backend": "node scripts/split-build.mjs backend",
     "build:workflow": "node scripts/split-build.mjs workflow",
     "state:transfer": "node src/state-transfer.js"

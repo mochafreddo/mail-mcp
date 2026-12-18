@@ -36,7 +36,12 @@ func prompt(username: String?) throws -> Input {
 
 func confirm(command: Command, profile: Profile) -> Bool {
     let dialog: NSAlert
-    if command == .remove {
+    if command == .confirmExisting {
+        let scope = profile.startBoundary.date ?? "전체 이력"
+        dialog = alert("기존 메일 계정을 연결할까요?",
+            "\(profile.username)\n조회 범위는 \(scope)입니다. 선택한 앱에 이 계정의 메일 읽기를 허용합니다.",
+            action: "연결")
+    } else if command == .remove {
         dialog = alert("Mail MCP 전용 로그인 정보를 삭제할까요?",
             "\(profile.username)\n이 Mac의 키체인에서 전용 비밀번호와 조회 범위를 삭제합니다. 서버 메일과 다른 앱의 비밀번호는 유지됩니다.",
             action: "삭제")

@@ -60,12 +60,12 @@ export function prepareBundle(out, version, team) {
 }
 
 if (import.meta.main) {
-  const [destination, digest, team, profile, application, installer] = process.argv.slice(2);
-  if (process.platform !== 'darwin' || !destination || !profile || !application || !installer ||
+  const [destination, digest, team, profile, application, installer, changes] = process.argv.slice(2);
+  if (!changes?.trim() || changes.length>2000 || process.platform !== 'darwin' || !destination || !profile || !application || !installer ||
       application === '-' || installer === '-') throw Error('RELEASE_INPUT_REQUIRED');
   const out = path.resolve(destination);
   process.umask(0o022);
-  const {buildEmployee, SPLIT_VERSION} = await import('../../scripts/split-build.mjs');
+  const {buildEmployee, fingerprints, SPLIT_VERSION} = await import('../../scripts/split-build.mjs');
   const {version, id, contents} = prepareBundle(out, SPLIT_VERSION, team);
   const resources = path.join(contents, 'Resources');
   await buildEmployee(path.resolve(import.meta.dirname, '../..'), resources);
@@ -85,6 +85,9 @@ if (import.meta.main) {
   sign(app, id, 'launcher.plist');
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R',
     'anchor apple generic and certificate leaf[subject.OU] = "' + team + '" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', app]);
+  const files=await fingerprints(path.join(out,'payload'));
+  const manifest={version,platform:'darwin',arch:process.arch,entry:'MailMCP.app/Contents/MacOS/MailMCP',changes,files};
+  writeFileSync(path.join(out,'manifest.json'),JSON.stringify(manifest)+'\n',{flag:'wx'});
   execFileSync('/usr/bin/pkgbuild', ['--root', path.join(out, 'payload'), '--ownership', 'recommended',
     '--component-plist', path.join(out, 'components.plist'), '--identifier', id + '.v' + version,
     '--version', version, '--install-location', '/Library/MailMCP/' + version,

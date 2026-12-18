@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { openInboxConnection } from '../../src/inbox-connection.js';
 
-export function syntheticInbox({body='missing-text', beforeBody, receiptDates, changedReadState=false, uidNext=3, uidValidity=777n}={}) {
+export function syntheticInbox({body='missing-text', text='Synthetic body', beforeBody, receiptDates, changedReadState=false, uidNext=3, uidValidity=777n}={}) {
   const received = new Date('2026-10-14T00:00:00.000Z');
   const attachment = {type:'application/pdf',part:'2',disposition:'attachment',parameters:{name:'synthetic.pdf'},size:42};
   const plain = {type:'text/plain',part:'1'};
@@ -36,7 +36,7 @@ export function syntheticInbox({body='missing-text', beforeBody, receiptDates, c
       const unsupported = uid===1 && body==='unsupported-mime';
       return {
         meta:{contentType:unsupported?'application/octet-stream':'text/plain'},
-        content:Readable.from([unsupported?'discarded bytes':'Synthetic body'])
+        content:Readable.from([unsupported?'discarded bytes':text])
       };
     }
   });

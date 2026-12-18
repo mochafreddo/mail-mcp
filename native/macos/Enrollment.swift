@@ -14,12 +14,13 @@ enum Failure: String, Error {
 }
 
 enum Command: Equatable {
-    case server, setup(Boundary), repair, remove
+    case server, setup(Boundary), confirmExisting, repair, remove
 
     init(_ arguments: [String]) throws {
         switch arguments {
         case []: self = .server
         case ["--repair"]: self = .repair
+        case ["--confirm-existing"]: self = .confirmExisting
         case ["--remove-credential"]: self = .remove
         default:
             guard arguments.count == 2, arguments[0] == "--setup",
@@ -122,6 +123,10 @@ func launch(_ arguments: [String], environment: [String: String], verify: () thr
         guard let current else { return }
         guard confirm(command, current.profile) else { throw Failure.cancelled }
         try save(nil)
+        return
+    case .confirmExisting:
+        guard let current else { throw Failure.missing }
+        guard confirm(command, current.profile) else { throw Failure.cancelled }
         return
     case .server:
         guard let current else { throw Failure.missing }

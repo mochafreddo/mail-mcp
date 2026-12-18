@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import {ContinuityError,type ContinuityEvidence} from './external-errors.ts';
 import { createHash } from 'node:crypto';
 import { cursorSchema,duplicateKey } from '../mail-protocol.js';
 import { withStateStore } from './atomic-store.ts';
@@ -15,12 +16,12 @@ export type MailMessage={uid:number;receivedAt:string;messageId?:string|null;dat
 export type MailBody={uid:number;readStatePreserved:boolean;messageId?:string|null;date?:string|null;size?:number;from?:unknown[];[key:string]:unknown};
 export type MailPage={uidValidity:string;messages:MailMessage[];window:Cursor;nextCursor:Cursor;hasMore:boolean};
 export type MailAdapter={
-  inspect():Promise<{uidValidity:string;uidNext:number}>;
+  inspect():Promise<{uidValidity:string;uidNext:number;continuity?:ContinuityEvidence}>;
   page(cursor:Cursor,options:{refreshSnapshot:boolean}):Promise<MailPage>;
   windowBody(input:{uid:number;uidValidity:string;window:Cursor;snapshotUpperUid?:number}):Promise<MailBody>;
 };
 type Store=<R>(action:(state:MailboxState,save:Save<MailboxState>)=>Promise<R>,file:string,options:{schema:typeof mailboxStateSchema;initial:()=>MailboxState})=>Promise<R>;
-type WorkflowOptions={mail?:MailAdapter;file?:string;store?:Store};
+type WorkflowOptions={mail?:MailAdapter;file?:string;store?:Store;firstActivation?:boolean};
 export const initialMailboxState=():MailboxState=>({version:2,account:PUBLIC_ACCOUNT,mailbox:'INBOX',startBoundary:{...START_BOUNDARY},cursor:null,pending:null,delivered:[],accepted:[]});
 export const workflowRequest=z.discriminatedUnion('action',[
   z.object({action:z.literal('activate')}).strict(),
@@ -34,21 +35,34 @@ export const workflowRequest=z.discriminatedUnion('action',[
 ]);
 export type WorkflowRequest=z.infer<typeof workflowRequest>;
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
-export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withStateStore}:WorkflowOptions={}){
+export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withStateStore,firstActivation=false}:WorkflowOptions={}){
   const request=workflowRequest.parse(raw);
   return store(async(state,save)=>{
     const commit=async (candidate:MailboxState)=>{await save(mailboxStateSchema.parse(candidate));Object.assign(state,candidate);};
-    if(!state.cursor&&RUNTIME_CONFIG.statePolicy==='resume-only')throw Error('MIGRATION_REQUIRED');
+    if(!state.cursor&&RUNTIME_CONFIG.statePolicy==='resume-only'&&!(request.action==='activate'&&firstActivation))throw Error('MIGRATION_REQUIRED');
     if(request.action==='status')return {status:!state.cursor?'EXPLICIT_START_REQUIRED':state.pending?.phase==='uncertain'?'DELIVERY_RECONCILIATION_REQUIRED':'READY',account:PUBLIC_ACCOUNT,startBoundary:state.startBoundary,cursor:state.cursor,pending:state.pending?{deliveryId:state.pending.deliveryId,phase:state.pending.phase}:null};
+    async function observeFrontier(adapter:MailAdapter){
+      const {uidValidity,uidNext,continuity}=await adapter.inspect();
+      if(uidValidity!==RUNTIME_CONFIG.expectedUidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
+      if(!Number.isSafeInteger(uidNext)||uidNext<1||uidNext>4294967296)throw Error('OUTPUT_REJECTED');
+      const upperUid=uidNext-1;
+      if(state.cursor){
+        if(upperUid<state.cursor.upperUid){
+          const {afterUid,upperUid:previous}=state.cursor;
+          if(continuity)throw new ContinuityError('CURSOR_REJECTED',{...continuity,afterUid,upperUid:previous,uidNext});
+          throw Error('CURSOR_REJECTED');
+        }
+        if(upperUid>state.cursor.upperUid)await commit({...state,cursor:{...state.cursor,upperUid}});
+      }
+      return {uidValidity,upperUid};
+    }
     if(request.action==='activate'){
       if(!mail)throw Error('MCP_ADAPTER_REQUIRED');
-      const {uidValidity,uidNext}=await mail.inspect();
-      if(uidValidity!==RUNTIME_CONFIG.expectedUidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');
+      const {uidValidity,upperUid}=await observeFrontier(mail);
       if(state.cursor){
-        if(uidNext<=state.cursor.upperUid)throw Error('CURSOR_REJECTED');
         return {status:state.pending?.phase==='uncertain'?'DELIVERY_RECONCILIATION_REQUIRED':'RESUMED',cursor:state.cursor};
       }
-      const cursor={uidValidity,afterUid:uidNext-1,upperUid:uidNext-1};
+      const cursor={uidValidity,afterUid:upperUid,upperUid};
       await commit({...state,cursor});
       return {status:'ACTIVATED',cursor};
     }
@@ -76,6 +90,7 @@ export async function workflow(raw:unknown,{mail,file=MAILBOX_STATE,store=withSt
     }
     if(state.pending?.phase==='uncertain')return {status:'DELIVERY_RECONCILIATION_REQUIRED',deliveryId:state.pending.deliveryId};
     if(!mail)throw Error('MCP_ADAPTER_REQUIRED');
+    await observeFrontier(mail);
     const acceptedIds=new Set(state.accepted.map(entry=>entry.deliveryId));
     for(let page=0;page<20;page++){
       if(state.pending){const p=state.pending;

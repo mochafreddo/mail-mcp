@@ -27,7 +27,7 @@ export type NotificationParent={
 };
 
 export async function notifications(raw:unknown,{scheduler,receiver}:NotificationParent,
-  {file,mail}:{file?:string;mail?:MailAdapter}={}){
+  {file,mail,markRetained}:{file?:string;mail?:MailAdapter;markRetained?:()=>Promise<void>}={}){
   const input=request.parse(raw);
   const unavailable={status:'AUTOMATION_UNAVAILABLE'};
   if(!scheduler?.read||!scheduler.replace)return unavailable;
@@ -46,15 +46,16 @@ export async function notifications(raw:unknown,{scheduler,receiver}:Notificatio
     await scheduler.verify(account,choice)!==true||await receiver.verify(destination)!==true)return unavailable;
 
   const action=input.action==='enable'?'activate':'next';
-  const read=(adapter:MailAdapter)=>workflow({action},{file,mail:adapter});
+  const read=(adapter:MailAdapter)=>workflow({action},{file,mail:adapter,firstActivation:!!markRetained});
   let result;
   try{
     result=mail?await read(mail):await withCatchupAdapter(read);
   }catch(error){
-    if(error instanceof Error&&['CURSOR_REJECTED','UIDVALIDITY_RESET_REQUIRED'].includes(error.message))await disable();
+    if(error instanceof Error&&['CURSOR_REJECTED','UIDVALIDITY_RESET_REQUIRED','MIGRATION_REQUIRED'].includes(error.message))await disable();
     throw error;
   }
   if(input.action==='enable'){
+    await markRetained?.();
     if(result.status!=='ACTIVATED'&&result.status!=='RESUMED')return {status:result.status};
     try{
       await scheduler.replace(account,choice);

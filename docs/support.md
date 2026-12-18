@@ -25,7 +25,7 @@ Use only the following values. The command takes the version from the package an
 - `arch` accepts `x64` or `arm64`.
 - `agent` accepts `codex`, `claude-code`, `claude-desktop`, `cursor`, or `other`.
 - `stage` accepts `install`, `register`, `connect`, `start`, `search`, `read`, or `monitor`.
-- `code` accepts `EACCES`, `EPERM`, `ENOENT`, `ETIMEDOUT`, `AUTH_FAILED`, `IMAP_UNAVAILABLE`, `SESSION_CLOSED`, or `REQUEST_OR_OUTPUT_REJECTED`. Use `UNKNOWN` for other codes.
+- `code` accepts `EACCES`, `EPERM`, `ENOENT`, `ETIMEDOUT`, `AUTH_FAILED`, `IMAP_UNAVAILABLE`, `SESSION_CLOSED`, or `REQUEST_OR_OUTPUT_REJECTED`. For installer failures, the [draft validator](../src/support.js) also accepts fixed installer error codes. Use `UNKNOWN` for other codes.
 
 Stop for `private-security` or `internal-support`. Follow the private instructions above.
 
@@ -35,4 +35,4 @@ Stop for `private-security` or `internal-support`. Follow the private instructio
 2. For `duplicates`, share the candidate links with the employee. For `draft`, give them the unsent title and body. Search or posting was unavailable.
 3. If the command shows a preview, show the employee the exact destination, title, and body. Ask for explicit approval to publish them. For any edit, cancel and start again.
 4. Only after approval, enter `POST ` followed by the displayed challenge on one line in that process. Any other answer or end of input cancels.
-5. For `posted`, share the verified URL. For `unknown`, stop. Check the destination for the issue and compare its contents before considering another attempt. Treat interruption after approval the same way. Never retry automatically.
+5. For `posted`, share the verified URL. For `unknown`, stop. Check the destination for the issue and compare its contents before considering another attempt. Treat interruption after approval the same way. Never retry automatically. The CLI reserves a fingerprint of the approved draft in the local Mail MCP directory before submission. A definitive refusal releases it. After a successful or uncertain request, another run can still find duplicates but cannot repost the same draft. Ask support to reconcile the attempt if no issue appears.

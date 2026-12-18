@@ -32,7 +32,7 @@ export function catchupRead(connection:Pick<InboxConnection,'read'>) {
    if(String(c.mailbox.uidValidity)!==RUNTIME_CONFIG.expectedUidValidity){
     throw new ContinuityError('UIDVALIDITY_RESET_REQUIRED',{...evidence,uidValidityMatches:c.mailbox.uidValidity==null?null:false});
    }
-   return {mailbox:'INBOX',uidValidity:String(c.mailbox.uidValidity),uidNext:Number(c.mailbox.uidNext),startBoundary:{...START_BOUNDARY}};
+   return {mailbox:'INBOX',continuity:{...evidence,uidValidityMatches:true},uidValidity:String(c.mailbox.uidValidity),uidNext:Number(c.mailbox.uidNext),startBoundary:{...START_BOUNDARY}};
   });
  }
  async function page(raw:unknown,{refreshSnapshot=false,requireComplete=false}={}) {

@@ -7,6 +7,7 @@ type Call=(request:unknown)=>Promise<CallResult>;
 type Pipe={on(event:'data',listener:(chunk:Buffer|string)=>void):unknown};
 type ClientTransport=Transport&{readonly stderr?:Pipe|null};
 type TransportFactory=()=>ClientTransport;
+type EmployeeLauncher={command:string;args:string[]};
 const requestSchema=z.object({name:z.enum(['mail_list','mail_search','mail_fetch']),arguments:z.record(z.string(),z.unknown())}).passthrough();
 function checked(raw:unknown){
  if(errorField(errorField(raw,'arguments'),'account')!==PUBLIC_ACCOUNT)throw Error('ACCOUNT_REJECTED');
@@ -25,9 +26,12 @@ export const BACKEND_BRIDGE=RUNTIME_CONFIG.installRoot+'/MailMcpBridge';
 const bridgeFailures=['INTEGRITY_REJECTED','INSTALLATION_NOT_APPROVED','KEYCHAIN_LOCKED'];
 const credentialFailures=['KEYCHAIN_LOCKED','KEYCHAIN_AUTH_FAILED','KEYCHAIN_USER_INTERACTION_REQUIRED','KEYCHAIN_ITEM_NOT_FOUND','KEYCHAIN_UNAVAILABLE'];
 const inspectionFailures=['UIDVALIDITY_RESET_REQUIRED','AUTH_FAILED','IMAP_UNAVAILABLE','TIMEOUT','READ_ONLY_REQUIRED'];
-async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<CallResult>)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
-  if(!transportFactory&&(!BACKEND_BRIDGE.startsWith('/')||/[\x00-\x1f\x7f]/.test(BACKEND_BRIDGE)))throw Error('MCP_UNAVAILABLE');
-  const transport:ClientTransport=transportFactory?transportFactory():new StdioClientTransport({command:BACKEND_BRIDGE,args:[PUBLIC_ACCOUNT],env:{PATH:'/usr/bin:/bin'},stderr:'pipe'});
+async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<CallResult>)=>Promise<T>,connection?:TransportFactory|EmployeeLauncher):Promise<T>{
+  if(!connection&&(!BACKEND_BRIDGE.startsWith('/')||/[\x00-\x1f\x7f]/.test(BACKEND_BRIDGE)))throw Error('MCP_UNAVAILABLE');
+  const employee=typeof connection==='object';
+  const transport:ClientTransport=typeof connection==='function'?connection():new StdioClientTransport({
+    command:connection?.command??BACKEND_BRIDGE,args:connection?.args??[PUBLIC_ACCOUNT],env:{PATH:'/usr/bin:/bin'},stderr:'pipe'
+  });
   // Native raw diagnostics never forwarded; only exact safe classifications retained.
   let failure:string|undefined;let buffer='';
   transport.stderr?.on('data',(chunk:Buffer|string)=>{buffer+=String(chunk);if(buffer.length>4096){buffer='';return;}
@@ -40,15 +44,18 @@ async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<CallResul
   const ensure=()=>opening??=(async()=>{
     try{await client.connect(transport,{timeout:10000});}catch{throw Error(failure||'MCP_UNAVAILABLE');}
     const listed=await client.listTools();
-    if(JSON.stringify(listed.tools.map(t=>t.name).sort())!==JSON.stringify(['mail_fetch','mail_list','mail_search']))throw Error('MCP_UNAVAILABLE');
+    const expected=['mail_fetch','mail_list','mail_search'];
+    if(employee)expected.push('mail_status');
+    if(listed.nextCursor!==undefined||JSON.stringify(listed.tools.map(t=>t.name).sort())!==JSON.stringify(expected))throw Error('MCP_UNAVAILABLE');
     const inspection=await client.callTool({name:'mail_list',arguments:{account:PUBLIC_ACCOUNT,inspect:true}},undefined,{timeout:35000});
     if(inspection.isError){
       const error=refusal(inspection,true);
       if(inspectionFailures.includes(error.message))throw error;
       throw Error('MCP_CONFIG_MISMATCH');
     }
+    if(errorField(inspection.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
     const output=backendOutputs.list.safeParse(inspection.structuredContent);
-    if(!output.success||!('uidNext' in output.data))throw Error('MCP_CONFIG_MISMATCH');
+    if(!output.success||!('uidNext' in output.data))throw Error('OUTPUT_REJECTED');
     return inspection;
   })();
   try{
@@ -56,9 +63,14 @@ async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<CallResul
       const {name,args}=checked(request);
       // Workflow holds the state lock before this lazy first network access.
       if(!opening&&'inspect' in args&&args.inspect)return ensure();
-      await ensure();
+      const initial=await ensure();
       const result=await client.callTool({name,arguments:args},undefined,{timeout:35000});
       if(!result.isError&&errorField(result.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
+      if(!result.isError&&'refreshSnapshot' in args&&args.refreshSnapshot){
+        const observed=errorField(initial.structuredContent,'uidNext');
+        const upper=errorField(errorField(result.structuredContent,'nextCursor'),'upperUid');
+        if(typeof observed==='number'&&typeof upper==='number'&&upper<observed-1)throw Error('CURSOR_REJECTED');
+      }
       return result;
     },ensure);
   }finally{await client.close();}
@@ -69,11 +81,12 @@ export async function probeMailbox(transportFactory?:TransportFactory){
     return {stage:'MCP' as const};
   }catch(error){
     const code=error instanceof Error?error.message:'';
+    if(code==='OUTPUT_REJECTED')return {stage:'MCP' as const,error:'MCP_CONFIG_MISMATCH'};
     const safe=[...bridgeFailures,...credentialFailures,...inspectionFailures,'MCP_CONFIG_MISMATCH'];
     return {stage:'MCP' as const,error:safe.includes(code)?code:'MCP_UNAVAILABLE'};
   }
 }
-export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
+export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T>,connection?:TransportFactory|EmployeeLauncher):Promise<T>{
   return withMailClient(async call=>{
     const invoke=async(name:'mail_list'|'mail_fetch',args:object)=>{
       const result=await call({name,arguments:{account:PUBLIC_ACCOUNT,...args}});
@@ -97,7 +110,7 @@ export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T
         return output.data;
       }
     });
-  },transportFactory);
+  },connection);
 }
 function refusal(result:CallResult,verifyConfig=false):Error{
   const first=Array.isArray(result.content)?result.content[0]:undefined;

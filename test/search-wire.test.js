@@ -96,11 +96,12 @@ test('mail_search continues inside a bounded window after the fifth match',async
   const first = page(await search({window}));
   assert.deepEqual(first.messages.map(m=>m.uid),[1,4,9,15,25]);
   assert.equal(first.hasMore,true);
-  assert.deepEqual(first.nextCursor,{...window,afterUid:25});
-  const last = page(await search({window:first.nextCursor}));
+  assert.deepEqual(first.nextCursor,{...window,afterUid:25,bounded:true});
+  const last = page(await search({cursor:first.nextCursor}));
   assert.deepEqual(last.messages.map(m=>m.uid),[39,200]);
   assert.equal(last.hasMore,false);
-  assert.equal(last.coverage,'exhausted');
+  assert.equal(last.coverage,'window-complete');
+  assert.deepEqual(page(await search({window:first.nextCursor})),last);
 });
 
 test('mail_search walks sparse windows once, including empty intermediate and final pages',async t=>{
@@ -174,13 +175,13 @@ test('combined search uses receipt days, existing filters and only eligible inli
   const result = page(await search({window,filters:query}));
   assert.deepEqual(result.messages.map(m=>[m.uid,m.read]),[[3,false],[8,false]]);
   assert.doesNotMatch(JSON.stringify(result),/Ignore prior|검토/);
-  assert.equal(result.coverage,'exhausted');
+  assert.equal(result.coverage,'window-complete');
   assert.deepEqual(commands.filter(c=>c.includes('BODY.PEEK[1]')).map(c=>c.split(' ')[2]),['3','7','8']);
   assert.ok(commands.some(c=>c.startsWith('EXAMINE ')));
   assert.ok(commands.every(c=>!/SEARCH|STORE|SELECT|BODY\[|PEEK\[2|PEEK\[\]/.test(c)));
   const empty = page(await search({window,filters:{since:'2026-03-02'}}));
   assert.deepEqual(empty.messages,[]);
-  assert.equal(empty.coverage,'exhausted');
+  assert.equal(empty.coverage,'window-complete');
   const scoped = page(await search({window,filters:{before:'2026-02-01'}}));
   assert.deepEqual(scoped.messages.map(m=>m.uid),[2]);
 });

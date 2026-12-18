@@ -230,7 +230,15 @@ for (const exists of [false, true]) {
     }, () => changeRegistration(options));
     assert.equal(result, 'conflict');
     assert.deepEqual(JSON.parse(readFileSync(file)), {saved: true});
+    if (exists) {
+      assert.equal(changeRegistration(options), 'conflict');
+      const original = file + '.mail-mcp/original';
+      assert.deepEqual(JSON.parse(readFileSync(original)), {old: 1});
+      writeFileSync(file, '{"old":1,"saved":true}');
+      rmSync(original);
+    }
     assert.equal(changeRegistration(options), 'registered');
+    if (exists) assert.equal(JSON.parse(readFileSync(file)).old, 1);
     assert.equal(JSON.parse(readFileSync(file)).saved, true);
   });
 }
@@ -299,4 +307,67 @@ test('replace does not restore the old registration over a deletion after public
   assert.equal(status, 'conflict');
   assert.equal(changeRegistration(request), 'absent');
   assert.equal(existsSync(file), false);
+});
+
+for (const item of cases) {
+  test(item[0] + ' blocks every operation when an alias shares the receipt', async t => {
+    const {options, file, log} = setup(t, 'darwin', ...item);
+    assert.equal(changeRegistration(options), 'registered');
+    const original = readFileSync(file, 'utf8');
+    const codex = options.client === 'codex';
+    const config = codex ? null : JSON.parse(original);
+    if (config) config.mcpServers.alias = config.mcpServers['mail-mcp'];
+    const both = codex ? original + original.replace('servers.mail-mcp', 'servers.alias') : JSON.stringify(config);
+    const alias = codex ? original.replace('servers.mail-mcp', 'servers.alias') : original.replace('"mail-mcp"', '"alias"');
+    for (const source of [both, alias]) {
+      const id = options.registrationId;
+      const ids = [id, id.toUpperCase(), '\\u0063' + id.slice(1)];
+      if (codex) ids.push('\\U00000063' + id.slice(1), '\\x63' + id.slice(1));
+      for (const variant of ids) {
+        const text = source.replaceAll(id, variant);
+        writeFileSync(file, text);
+        const preview = previewRemoval(options);
+        assert.equal(preview.status, 'conflict');
+        assert.equal(preview.unresolved, true);
+        assert.equal(await probeRegistration(options), 'conflict');
+        for (const action of ['register', 'remove', 'replace']) {
+          const replacement = {command: process.execPath, args: ['new']};
+          assert.equal(changeRegistration({...options, action, replacement}), 'conflict');
+          assert.equal(readFileSync(file, 'utf8'), text);
+        }
+        assert.equal(existsSync(log), false);
+      }
+    }
+  });
+}
+
+test('a second Codex table with the same name prevents removal of the owned block', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[0]);
+  assert.equal(changeRegistration(options), 'registered');
+  const text = readFileSync(file, 'utf8') + '[mcp_servers.mail-mcp]\ncommand = "other"\n';
+  writeFileSync(file, text);
+  assert.equal(previewRemoval(options).unresolved, true);
+  assert.equal(changeRegistration({...options, action: 'remove'}), 'conflict');
+  assert.equal(readFileSync(file, 'utf8'), text);
+});
+
+test('Codex ignores non-Unicode escapes in literal text and comments', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[0]);
+  mkdirSync(dirname(file));
+  const text = "note = '\\UFFFFFFFF' # \\UFFFFFFFF\n";
+  writeFileSync(file, text);
+  assert.equal(changeRegistration(options), 'registered');
+  assert.equal(changeRegistration({...options, action: 'remove'}), 'removed');
+  assert.equal(readFileSync(file, 'utf8'), text);
+});
+
+test('JSON replacement keeps the original server order', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[1]);
+  assert.equal(changeRegistration(options), 'registered');
+  const config = JSON.parse(readFileSync(file, 'utf8'));
+  config.mcpServers.other = {command: 'other'};
+  writeFileSync(file, JSON.stringify(config));
+  const replacement = {command: process.execPath, args: ['new']};
+  assert.equal(changeRegistration({...options, action: 'replace', replacement}), 'registered');
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file)).mcpServers), ['mail-mcp', 'other']);
 });

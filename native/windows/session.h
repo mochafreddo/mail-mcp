@@ -4,7 +4,7 @@
 #include <utility>
 #include <vector>
 
-enum class Mode { server, setup, repair, remove };
+enum class Mode { server, setup, confirmExisting, repair, remove };
 struct Command {
     Mode mode;
     std::wstring scope;
@@ -26,6 +26,7 @@ inline void require(bool ok, const char* code) {
 
 inline Command parse(const std::vector<std::wstring>& args) {
     if (args.empty()) return {Mode::server, {}};
+    if (args.size() == 1 && args[0] == L"--confirm-existing") return {Mode::confirmExisting, {}};
     if (args.size() == 1 && args[0] == L"--repair") return {Mode::repair, {}};
     if (args.size() == 1 && args[0] == L"--remove-credential") return {Mode::remove, {}};
     if (args.size() == 2 && args[0] == L"--setup") {
@@ -48,7 +49,7 @@ void run(Windows& os, const Command& cmd) {
     auto saved = os.read();
     if (cmd.mode == Mode::remove) {
         if (saved) {
-            require(os.confirmRemoval(saved->login.username), "CANCELLED");
+            require(os.confirmRemoval(saved->login.username), "USER_CANCELLED");
             os.remove();
         }
         return;
@@ -57,6 +58,10 @@ void run(Windows& os, const Command& cmd) {
         require(!saved, "ALREADY_CONFIGURED");
     } else {
         require(saved.has_value(), "SETUP_REQUIRED");
+    }
+    if (cmd.mode == Mode::confirmExisting) {
+        require(os.confirmExisting(saved->login.username, saved->profile), "USER_CANCELLED");
+        return;
     }
     if (cmd.mode == Mode::server) {
         os.exchange(cmd, *saved);
@@ -69,4 +74,11 @@ void run(Windows& os, const Command& cmd) {
     require(!saved || saved->profile == discovered, "PROFILE_MISMATCH");
     next.profile = std::move(discovered);
     os.write(next);
+}
+
+template<class Windows>
+void runDesktop(Windows& os, const Command& cmd) {
+    // Generic credentials remain readable by other desktop apps in the same logon session.
+    require(cmd.mode == Mode::remove, "APPLICATION_ISOLATION_REQUIRED");
+    run(os, cmd);
 }

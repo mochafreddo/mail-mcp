@@ -60,7 +60,7 @@ function serverEntry({command, args = []}, registrationId) {
   return {command, args, env: {MAIL_MCP_REGISTRATION: registrationId}};
 }
 
-function jsonChange(source, entry, action, replacement) {
+function jsonSettings(source, entry) {
   let members = 0;
   const config = JSON.parse(source ?? '{}', (_, value, context) => {
     if (typeof value === 'number') return JSON.rawJSON(context.source);
@@ -74,16 +74,15 @@ function jsonChange(source, entry, action, replacement) {
   if (members !== keys || !isObject(config)) return 'invalid';
   if (Object.hasOwn(config, 'mcpServers') && !isObject(config.mcpServers)) return 'invalid';
   const servers = config.mcpServers ??= {};
-  if (Object.hasOwn(servers, 'mail-mcp')) {
-    if (!isDeepStrictEqual(servers['mail-mcp'], entry)) return 'conflict';
-    if (action === 'register') return 'registered';
-    if (action === 'remove') delete servers['mail-mcp'];
-    else servers['mail-mcp'] = replacement;
-  } else {
-    if (action !== 'register') return 'absent';
-    servers['mail-mcp'] = entry;
-  }
-  return {text: JSON.stringify(config, null, 2) + '\n'};
+  const owned = Object.hasOwn(servers, 'mail-mcp') && isDeepStrictEqual(servers['mail-mcp'], entry);
+  if (owned) servers['mail-mcp'] = undefined;
+  return {
+    owned, occupied: !owned && Object.hasOwn(servers, 'mail-mcp'), searchable: JSON.stringify(config),
+    render(next) {
+      if (next) servers['mail-mcp'] = next;
+      return JSON.stringify(config, null, 2) + '\n';
+    },
+  };
 }
 
 function isObject(value) {
@@ -94,6 +93,11 @@ function codexBlock(entry) {
   return '\n[mcp_servers.mail-mcp]\ncommand = ' + JSON.stringify(entry.command) +
     '\nargs = ' + JSON.stringify(entry.args) +
     '\nenv = { MAIL_MCP_REGISTRATION = "' + entry.env.MAIL_MCP_REGISTRATION + '" }\n';
+}
+
+function decodeAscii(rest) {
+  return rest.replace(/\\(?:x|u00|U000000)([0-7][\da-fA-F])/g,
+      (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
 function inlineEnv(text) {
@@ -109,20 +113,28 @@ function inlineEnv(text) {
     const name = key.startsWith('"') ? JSON.parse(key) : key.replace(/^'|'$/g, '');
     if (keys.has(name)) return false;
     keys.add(name);
-    if (value.startsWith('"')) JSON.parse(value);
+    if (value.startsWith('"')) JSON.parse(value.replace(/\\U0000/g, '\\u').replace(/\\x/g, '\\u00'));
   }
   return true;
 }
 
-function codexChange(source = '', entry, action, replacement) {
+function codexSettings(source = '', entry) {
   const block = codexBlock(entry);
-  const owned = source.endsWith(block);
-  const rest = owned ? source.slice(0, -block.length) : source;
+  const index = source.indexOf(block);
+  const suffix = source.slice(index + block.length);
+  const owned = index >= 0 && /^(?:[ \t]*(?:#[^\n]*)?\r?\n)*[ \t]*(?:\[|$)/.test(suffix);
+  const prefix = source.slice(0, index);
+  const separator = prefix && suffix && !prefix.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
+  const rest = owned ? prefix + separator + suffix : source;
+  let occupied = false;
   for (const line of rest.split(/\r?\n/)) {
     const text = line.trim();
     if (!text || text.startsWith('#')) continue;
-    if (/^\[mcp_servers\.mail-mcp[.\]]|^mcp_servers\b/.test(text)) return 'conflict';
-    if (/^\[[\w-]+(?:\.[\w-]+)*\]\s*(?:#.*)?$/.test(text)) continue;
+    if (/^\[[\w-]+(?:\.[\w-]+)*\]\s*(?:#.*)?$/.test(text)) {
+      if (/^\[mcp_servers\.mail-mcp[.\]]/.test(text)) occupied = true;
+      continue;
+    }
+    if (/^mcp_servers\b/.test(text)) return 'invalid';
     const project = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*')\]\s*(?:#.*)?$/.exec(text);
     if (project) {
       if (project[1].startsWith('"')) JSON.parse(project[1]);
@@ -130,15 +142,33 @@ function codexChange(source = '', entry, action, replacement) {
     }
     if (inlineEnv(text)) continue;
     if (/^args\s*=\s*\[/.test(text)) {
-      const args = JSON.parse(text.slice(text.indexOf('=') + 1));
+      const array = /^args\s*=\s*(\[(?:"(?:[^"\\]|\\.)*"|[\s,])*\])\s*(?:#.*)?$/.exec(text);
+      if (!array) return 'invalid';
+      const args = JSON.parse(array[1]);
       if (!args.every(arg => typeof arg === 'string')) return 'invalid';
       continue;
     }
     if (!/^[\w-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|-?\d+)\s*(?:#.*)?$/.test(text)) return 'invalid';
   }
-  if (!owned) return action === 'register' ? {text: source + block} : 'absent';
-  if (action === 'register') return 'registered';
-  return {text: action === 'remove' ? rest : rest + codexBlock(replacement)};
+  return {
+    owned, occupied,
+    searchable: decodeAscii(rest),
+    render(next) {
+      if (!next) return rest;
+      return owned ? prefix + codexBlock(next) + suffix : source + codexBlock(next);
+    },
+  };
+}
+
+function inspectRegistration(client, source, entry) {
+  const settings = client === 'codex' ? codexSettings(source, entry) : jsonSettings(source, entry);
+  if (settings === 'invalid') return {status: 'invalid'};
+  if ((settings.owned && settings.occupied) ||
+      settings.searchable.toLowerCase().includes(entry.env.MAIL_MCP_REGISTRATION.toLowerCase())) {
+    return {status: 'conflict', unresolved: true};
+  }
+  if (settings.occupied) return {status: 'conflict'};
+  return {status: settings.owned ? 'owned' : 'absent', render: settings.render};
 }
 
 function checkDirectory(file) {
@@ -187,7 +217,7 @@ function recover(file, directory, id, published = false) {
     const current = lstatSync(file, {bigint: true, throwIfNoEntry: false});
     if (!sameFile(old, candidate) && !sameFile(old, current)) {
       if (!current && !published) linkSync(original, file);
-      else if (digest(read(original)) !== expected) return false;
+      else if ((!published && !sameFile(current, candidate)) || digest(read(original)) !== expected) return false;
     }
     unlinkSync(original);
   }
@@ -221,15 +251,28 @@ function publish(file, directory, id, before, text) {
   return read(file) === text;
 }
 
+export function recoverRegistration(options) {
+  if (options.confirmed !== true) return false;
+  const {file} = locations(options)[options.client];
+  serverEntry(options.verifiedServer, options.registrationId);
+  return recover(file, file + '.mail-mcp', options.registrationId);
+}
+
 export function previewRemoval(options) {
   try {
     const {client} = options;
     const {file} = locations(options)[client];
     checkDirectory(file);
-    if (lstatSync(file + '.mail-mcp', {throwIfNoEntry: false})) return {status: 'invalid'};
-    const change = client === 'codex' ? codexChange : jsonChange;
-    const next = change(read(file), serverEntry(options.verifiedServer, options.registrationId), 'remove');
-    return {client, file, status: typeof next === 'string' ? next : 'owned'};
+    const directory = file + '.mail-mcp';
+    if (lstatSync(directory, {throwIfNoEntry: false})) {
+      const names = lstatSync(directory).isDirectory() ? readdirSync(directory) : undefined;
+      const pending = names && (!names.length || names.some(name => name.startsWith(options.registrationId + '.')));
+      return {status: 'invalid', pending};
+    }
+    const entry = serverEntry(options.verifiedServer, options.registrationId);
+    const {status, unresolved} = inspectRegistration(client, read(file), entry);
+    if (unresolved) return {status, unresolved};
+    return {client, file, status};
   } catch {
     return {status: 'invalid'};
   }
@@ -246,16 +289,19 @@ export function changeRegistration(options) {
     const remove = action === 'remove';
     const entry = serverEntry(options.verifiedServer, options.registrationId);
     const replacement = action === 'replace' ? serverEntry(options.replacement, options.registrationId) : entry;
-    if (!remove && (!binaries.some(executable) || !executable(replacement.command))) return 'unavailable';
+    if (!remove && ((!options.rollback && !binaries.some(executable)) || !executable(replacement.command))) return 'unavailable';
     const directory = file + '.mail-mcp';
     if (!recover(file, directory, options.registrationId)) return 'conflict';
     const before = read(file);
-    const change = client === 'codex' ? codexChange : jsonChange;
-    const next = change(before, entry, action, replacement);
-    if (typeof next === 'string') return next;
-    if (!publish(file, directory, options.registrationId, before, next.text)) return 'conflict';
+    const {status, render} = inspectRegistration(client, before, entry);
+    if (status === 'invalid' || status === 'conflict') return status;
+    if (status === 'owned' && action === 'register') return 'registered';
+    if (status === 'absent' && action !== 'register') return 'absent';
+    const text = render(remove ? null : replacement);
+    if (!publish(file, directory, options.registrationId, before, text)) return 'conflict';
     return remove ? 'removed' : 'registered';
-  } catch {
+  } catch (error) {
+    if (error.message === 'UNRESOLVED_SAVE') return 'conflict';
     return 'invalid';
   }
 }

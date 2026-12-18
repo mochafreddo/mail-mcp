@@ -4,7 +4,18 @@ Leave notifications off unless the user requests them. Keep on-demand reads avai
 
 ## Check the parent agent
 
-Use the workflow build's [notifications](../src/typed/notification-automation.ts) export in the parent process with the reviewed `MAIL_MCP_CONFIG`. Supply a `NotificationParent` with these operations. Keep the schedule in the parent. Serialize changes and runs for the account, including across restarts. Stop the previous monitor and drain in-flight sends before switching agents.
+For the employee package, import `notifyInstalled` from [setup.js](../src/setup.js) in the parent process. Use the same `active` manifest reference and pin as in [agent setup](agent-setup.md). Leave `MAIL_MCP_CONFIG` unset. Bind the examples below to the installed release.
+
+```js
+const active = {file, pin};
+const notifications = (raw, parent) => notifyInstalled(active, raw, parent);
+```
+
+Await each call. After an update, restart the parent integration with the new manifest and pin. The parent verifies the launcher and checks for exactly `mail_status`, `mail_list`, `mail_search`, and `mail_fetch`. It inspects INBOX with `mail_list({account:'primary', inspect:true})` and checks the configuration digest before reading messages. Use the same function for `status`, `accepted`, and `not-sent` during reconciliation.
+
+For the separate workflow build, use its [notifications](../src/typed/notification-automation.ts) export with the reviewed `MAIL_MCP_CONFIG`. Run only one monitor for the account. Stop the previous monitor and drain in-flight sends before switching agents.
+
+Supply a `NotificationParent` with the following operations. Keep the schedule in the parent. Serialize changes and runs for the account, including across restarts.
 
 - Implement `scheduler.verify(account, choice)` to check that the agent can persist and run the selected interval. Implement `replace(account, choice)` to upsert one job or remove it for `null`. Return the saved choice or `null` from `read(account)`.
 - Implement `receiver.verify(destination)` to check permission to send and look up confirmed acceptances there. Return true from each verification only after checking the capability. If either check fails, keep notifications off.
@@ -21,4 +32,6 @@ Use the workflow build's [notifications](../src/typed/notification-automation.ts
 
 Use the workflow command's `{"action":"activate"}` only as part of an approved opt-in. The parent integration already performs this step. It takes the state lock and inspects INBOX metadata. For a fresh mailbox, expect `ACTIVATED` with both cursor bounds set to the observed UIDNEXT minus one. Later arrivals remain eligible even during the state write. The receipt boundary for on-demand reads stays fixed.
 
-For retained state, expect `RESUMED` or a reconciliation request. Use `resume-only` for upgrades. Never initialize over missing upgrade state. On `CURSOR_REJECTED` or `UIDVALIDITY_RESET_REQUIRED`, confirm that scheduled runs stopped. Follow [continuity recovery](mailbox-continuity-recovery.md) before re-enabling.
+For retained state, expect `RESUMED` or a reconciliation request. A higher UIDNEXT raises only the saved upper bound. The monitor keeps the processed UID, pending delivery, and acceptance history. For example, after observing UIDNEXT 101 and then 150, the monitor stops if it sees 130.
+
+Keep the employee installation receipt and the account's monitor state together across reinstalls. The state filename uses the verified account hash. Use `resume-only` for workflow upgrades. On `MIGRATION_REQUIRED`, recover the retained state before retrying. Never run `init` to replace a missing checkpoint. On `CURSOR_REJECTED` or `UIDVALIDITY_RESET_REQUIRED`, confirm that scheduled runs stopped. Follow [continuity recovery](mailbox-continuity-recovery.md) before re-enabling.

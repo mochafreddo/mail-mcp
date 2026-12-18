@@ -123,20 +123,9 @@ std::wstring exchangeWithNode(const fs::path& root, const Command& cmd, const Cr
         DWORD status{};
         require(GetExitCodeProcess(process.get(), &status) && !status, "CHILD_FAILED");
         if (cmd.mode == Mode::setup) {
-            auto boundary = JsonObject::Parse(result).GetNamedValue(L"startBoundary");
-            std::wstring start = L"전체 기간";
-            if (boundary.ValueType() == JsonValueType::Object) {
-                auto fields = boundary.GetObject();
-                if (fields.HasKey(L"date") && fields.GetNamedValue(L"date").ValueType() == JsonValueType::String) {
-                    start = fields.GetNamedString(L"date").c_str();
-                    start += L" ";
-                    start += fields.GetNamedString(L"timeZone").c_str();
-                } else {
-                    start = boundary.Stringify().c_str();
-                }
-            }
+            auto start = displayBoundary(JsonObject::Parse(result).GetNamedValue(L"startBoundary"));
             auto preview = L"이 계정과 조회 기간을 저장할까요?\n" + item.login.username + L"\n" + start;
-            require(MessageBoxW(nullptr, preview.c_str(), L"Mail MCP", MB_YESNO | MB_DEFBUTTON2) == IDYES, "CANCELLED");
+            require(MessageBoxW(nullptr, preview.c_str(), L"Mail MCP", MB_YESNO | MB_DEFBUTTON2) == IDYES, "USER_CANCELLED");
         }
         return result;
     } catch (...) {
@@ -160,10 +149,15 @@ struct Launcher {
         lock.attach(CreateMutexW(nullptr, TRUE, name.c_str()));
         require(lock && GetLastError() != ERROR_ALREADY_EXISTS, "SETUP_BUSY");
     }
-    auto read() { return readCredential(); }
+    auto read() { return readLegacyForRemoval(); }
     auto prompt() { return promptLogin(); }
     auto exchange(const Command& cmd, const Credential& item) { return exchangeWithNode(root, cmd, item); }
     void write(const Credential& value) { writeCredential(value); }
+    bool confirmExisting(const std::wstring& name, const std::wstring& profile) {
+        auto start = displayBoundary(JsonObject::Parse(profile).GetNamedValue(L"startBoundary"));
+        auto question = L"이전에 저장한 계정과 조회 기간으로 연결할까요?\n" + name + L"\n" + start;
+        return MessageBoxW(nullptr, question.c_str(), L"Mail MCP", MB_YESNO | MB_DEFBUTTON2) == IDYES;
+    }
     bool confirmRemoval(const std::wstring& name) {
         auto question = L"다음 계정의 Mail MCP 전용 비밀번호와 조회 설정을 삭제할까요?\n" + name + L"\n" + target;
         return MessageBoxW(nullptr, question.c_str(), L"Mail MCP", MB_YESNO | MB_DEFBUTTON2) == IDYES;
@@ -181,7 +175,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         auto cmd = parse(std::vector<std::wstring>(argv + 1, argv + argc));
         Launcher launcher;
-        run(launcher, cmd);
+        runDesktop(launcher, cmd);
         return 0;
     } catch (const char* code) {
         std::fprintf(stderr, "%s\n", code);
