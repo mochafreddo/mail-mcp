@@ -9,14 +9,14 @@ import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-
 import { withStateStore } from '../src/typed/atomic-store.ts';
 import { openInboxConnection } from '../src/inbox-connection.js';import { catchupRead } from '../src/catchup-read.js';
 import {createFixedBackendServer as createCatchupServer} from '../src/backend-server.js';
-import { withCatchupAdapter } from '../src/backend-client.js';
+import { probeMailbox,withCatchupAdapter } from '../src/backend-client.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas } from '../src/backend-protocol.js';
 import { CONFIG_DIGEST } from '../src/mail-protocol.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { syntheticInbox } from './fixtures/catchup-imap.mjs';
 async function fixture(run){const dir=await mkdtemp(path.join(os.tmpdir(),'mailbox-workflow-'));const file=path.join(dir,'state.json');let upper=0,validity='777',fail=false;const calls=[];
- const mail={page:async(c,o)=>{if(validity!==c.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');const top=o.refreshSnapshot?upper:c.upperUid;const end=Math.min(top,c.afterUid+200);calls.push([c.afterUid,end]);return {uidValidity:validity,messages:Array.from({length:end-c.afterUid},(_,i)=>({uid:c.afterUid+i+1,messageId:`<${c.afterUid+i+1}@example.invalid>`,date:'2026-10-14',receivedAt:'2026-10-14T00:00:00.000Z',size:42,from:[]})),window:{uidValidity:validity,afterUid:c.afterUid,upperUid:end},nextCursor:{uidValidity:validity,afterUid:end,upperUid:top},hasMore:end<top};},
+ const mail={inspect:async()=>({uidValidity:validity,uidNext:upper+1}),page:async(c,o)=>{if(validity!==c.uidValidity)throw Error('UIDVALIDITY_RESET_REQUIRED');const top=o.refreshSnapshot?upper:c.upperUid;const end=Math.min(top,c.afterUid+200);calls.push([c.afterUid,end]);return {uidValidity:validity,messages:Array.from({length:end-c.afterUid},(_,i)=>({uid:c.afterUid+i+1,messageId:`<${c.afterUid+i+1}@example.invalid>`,date:'2026-10-14',receivedAt:'2026-10-14T00:00:00.000Z',size:42,from:[]})),window:{uidValidity:validity,afterUid:c.afterUid,upperUid:end},nextCursor:{uidValidity:validity,afterUid:end,upperUid:top},hasMore:end<top};},
  windowBody:async i=>{if(fail)throw Error('BODY_FAILED');if(i.uidValidity!==validity)throw Error('UIDVALIDITY_RESET_REQUIRED');return {uid:i.uid,text:'synthetic-private-body',subject:'synthetic-private-subject',readStatePreserved:true};}};
  const call=r=>workflow(r,{file,mail});try{await run({file,dir,mail,call,calls,add:n=>upper+=n,reset:()=>validity='888',fail:v=>fail=v});}finally{await rm(dir,{recursive:true,force:true});}}
 test('explicit initial boundary required; never silently baselines to newest or overwrites',()=>fixture(async f=>{
@@ -109,7 +109,9 @@ test('an accepted UID offered again requires reconciliation for matching and dif
   };
   const before=await readFile(f.file);
   await assert.rejects(f.call({action:'next'}),{message:'DELIVERY_RECONCILIATION_REQUIRED'});
-  assert.deepEqual(await readFile(f.file),before);
+  const expected=JSON.parse(before);
+  expected.cursor.upperUid=1;
+  assert.deepEqual(JSON.parse(await readFile(f.file)),expected);
  }));
 });
 test('a ready delivery is held if its saved snapshot exceeds UIDNEXT, even when the page fits',()=>fixture(async f=>{
@@ -145,6 +147,110 @@ const inspectOutput={configDigest:CONFIG_DIGEST,account:'primary',mailbox:'INBOX
 function contractServer({fetchResult,page=inspectOutput,inspectResult={content:[{type:'text',text:'{}'}],structuredContent:inspectOutput}}){const server=new McpServer({name:'synthetic-contract',version:'1'});
  for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetchResult():raw.inspect?inspectResult:{content:[{type:'text',text:'{}'}],structuredContent:page});return server;}
 const window1={uidValidity:'777',afterUid:0,upperUid:1};
+test('probe rejects incomplete inspection even with the correct configuration digest',async()=>{
+ const inspectResult={content:[],structuredContent:{configDigest:CONFIG_DIGEST}};
+ assert.deepEqual(await served(contractServer({inspectResult}),probeMailbox),{stage:'MCP',error:'MCP_CONFIG_MISMATCH'});
+});
+for(const existing of [0,7]){
+ test(`activate excludes ${existing} existing messages and includes an arrival during activation`,()=>fixture(async f=>{
+  f.add(existing);
+  assert.equal((await f.call({action:'status'})).status,'EXPLICIT_START_REQUIRED');
+  await assert.rejects(f.call({action:'activate',afterUid:42}));
+  let inspections=0;
+  const server=createCatchupServer(backendMail({
+   async inspect(){
+    inspections++;
+    await assert.rejects(f.call({action:'status'}),{message:'STATE_LOCKED'});
+    f.add(1);
+    return {...inspectOutput,uidNext:existing+inspections};
+   },
+   async page(){assert.fail('activation read mail');},
+   async windowBody(){assert.fail('activation fetched a body');}
+  }));
+  const start=await served(server,transport=>withCatchupAdapter(mail=>workflow({action:'activate'},{mail,file:f.file}),transport));
+  assert.equal(inspections,1);
+  assert.equal(start.status,'ACTIVATED');
+  assert.deepEqual(start.cursor,{uidValidity:'777',afterUid:existing,upperUid:existing});
+  const next=await f.call({action:'next'});
+  assert.equal(next.body.uid,existing+1);
+  assert.deepEqual(f.calls,[[existing,existing+1]]);
+ }));
+}
+test('activate validates the full retained snapshot without resetting ready, uncertain or accepted state',()=>fixture(async f=>{
+ let uidNext=1,uidValidity='777';
+ f.mail.inspect=async()=>({uidNext,uidValidity});
+ await f.call({action:'activate'});
+ f.add(3);
+ const {deliveryId}=await f.call({action:'next'});
+ uidNext=5;
+ async function resume(expected){
+  const before=await readFile(f.file);
+  assert.equal((await f.call({action:'activate'})).status,expected);
+  const retained=JSON.parse(before);
+  retained.cursor.upperUid=4;
+  assert.deepEqual(JSON.parse(await readFile(f.file)),retained);
+  const resumed=await readFile(f.file);
+  assert.equal((await f.call({action:'activate'})).status,expected);
+  assert.deepEqual(await readFile(f.file),resumed);
+ }
+ await resume('RESUMED');
+ await f.call({action:'reserve',deliveryId});
+ await resume('DELIVERY_RECONCILIATION_REQUIRED');
+ await f.call({action:'accepted',deliveryId,acceptanceRef:'receiver-id'});
+ assert.equal((await f.call({action:'next'})).body.uid,2);
+ await resume('RESUMED');
+ const before=await readFile(f.file);
+ uidNext=3;
+ await assert.rejects(f.call({action:'activate'}),{message:'CURSOR_REJECTED'});
+ uidNext=5;uidValidity='888';
+ await assert.rejects(f.call({action:'activate'}),{message:'UIDVALIDITY_RESET_REQUIRED'});
+ assert.deepEqual(await readFile(f.file),before);
+}));
+test('reactivation remembers UIDNEXT without skipping unprocessed mail',()=>fixture(async f=>{
+ let uidNext=101;
+ f.mail.inspect=async()=>({uidNext,uidValidity:'777'});
+ await f.call({action:'activate'});
+ uidNext=150;
+ await f.call({action:'activate'});
+ const before=await readFile(f.file);
+ uidNext=130;
+ await assert.rejects(f.call({action:'activate'}),{message:'CURSOR_REJECTED'});
+ assert.deepEqual(await readFile(f.file),before);
+ uidNext=150;
+ f.add(149);
+ assert.equal((await f.call({action:'next'})).body.uid,101);
+}));
+test('activate rejects invalid metadata before publishing a baseline',()=>fixture(async f=>{
+ for(const uidNext of [0,1.25,4294967297]){
+  const inspectResult={content:[],structuredContent:{...inspectOutput,uidNext}};
+  await assert.rejects(served(contractServer({inspectResult}),transport=>withCatchupAdapter(
+   mail=>workflow({action:'activate'},{mail,file:f.file}),transport)),{message:'OUTPUT_REJECTED'});
+ }
+ await assert.rejects(readFile(f.file),{code:'ENOENT'});
+}));
+test('activate observes the current frontier even on an already connected adapter',()=>fixture(async f=>{
+ let uidNext=1;
+ const server=createCatchupServer(backendMail({inspect:async()=>({...inspectOutput,uidNext})}));
+ await served(server,transport=>withCatchupAdapter(async mail=>{
+  assert.equal((await mail.inspect()).uidNext,1);
+  uidNext=8;
+  const start=await workflow({action:'activate'},{file:f.file,mail});
+  assert.equal(start.cursor.afterUid,7);
+ },transport));
+}));
+test('activate through the CLI leaves populated INBOX history readable and silent',()=>fixture(async f=>{
+ const {invoke}=await cliFixture(f,'missing-text');
+ const start=invoke({action:'activate'},undefined,['--monitor-evidence']);
+ assert.equal(start.status,0,start.stdout);
+ assert.equal(JSON.parse(start.stderr).action,'activate');
+ assert.deepEqual(JSON.parse(start.stdout).cursor,{uidValidity:'777',afterUid:2,upperUid:2});
+ assert.equal(JSON.parse(invoke({action:'next'}).stdout).status,'CAUGHT_UP');
+ const connection=syntheticInbox();
+ try{
+  const page=await catchupRead(connection).page({uidValidity:'777',afterUid:0,upperUid:2});
+  assert.deepEqual(page.messages.map(m=>m.uid),[1,2]);
+ }finally{connection.close();}
+}));
 test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
  const result=await served(createCatchupServer(backendMail()),transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
@@ -473,7 +579,9 @@ test('rejects a page whose hasMore disagrees with its cursor before saving',asyn
    };
 
    await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
-   assert.equal(await readFile(f.file,'utf8'),before);
+   const expected=JSON.parse(before);
+  expected.cursor.upperUid=2;
+  assert.deepEqual(JSON.parse(await readFile(f.file)),expected);
   }));
  }
 });
@@ -493,7 +601,9 @@ test('rejects an unfinished page without cursor progress',()=>fixture(async f=>{
 
  await assert.rejects(f.call({action:'next'}),{message:'CURSOR_REJECTED'});
  assert.equal(f.calls.length,1);
- assert.equal(await readFile(f.file,'utf8'),before);
+ const expected=JSON.parse(before);
+  expected.cursor.upperUid=2;
+  assert.deepEqual(JSON.parse(await readFile(f.file)),expected);
 }));
 test('accepts an empty completed snapshot without moving the cursor',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
@@ -527,4 +637,34 @@ test('workflow persists fixed UTC boundary, skips older receipt before body and 
  f.mail.page=async(...args)=>{const r=await original(...args);for(const m of r.messages)m.receivedAt=m.uid===1?'2025-12-31T23:59:59.999Z':'2026-01-01T00:00:00.000Z';return r;};
  assert.equal((await f.call({action:'next'})).body.uid,2);
  assert.deepEqual((await f.call({action:'status'})).startBoundary,{date:'2026-01-01',timeZone:'Etc/UTC',utc:'2026-01-01T00:00:00.000Z'});
+}));
+
+test('next remembers the maximum UIDNEXT before retrying a ready message',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ f.add(100);
+ const ready=await f.call({action:'next'});
+ f.add(49);
+ assert.equal((await f.call({action:'next'})).deliveryId,ready.deliveryId);
+ const before=await readFile(f.file);
+ assert.equal(JSON.parse(before).cursor.upperUid,149);
+ f.add(-20);
+ f.mail.windowBody=assert.fail;
+ await assert.rejects(f.call({action:'next'}),/CURSOR_REJECTED/);
+ assert.deepEqual(await readFile(f.file),before);
+}));
+
+test('snapshot refresh rejects a retreat from the initial inspection',()=>served(
+ createCatchupServer(backendMail({inspect:async()=>({...inspectOutput,uidNext:150})})),
+ transport=>assert.rejects(withCatchupAdapter(mail=>mail.page({uidValidity:'777',afterUid:0,upperUid:0},
+  {refreshSnapshot:true}),transport),{message:'CURSOR_REJECTED'})));
+
+test('a failed first page retains the observed frontier without processing any mail',()=>fixture(async f=>{
+ f.add(100);
+ await f.call({action:'activate'});
+ f.add(49);
+ f.mail.page=async()=>{throw Error('IMAP_UNAVAILABLE');};
+ await assert.rejects(f.call({action:'next'}),/IMAP_UNAVAILABLE/);
+ assert.deepEqual(JSON.parse(await readFile(f.file)).cursor,{uidValidity:'777',afterUid:100,upperUid:149});
+ f.add(-20);
+ await assert.rejects(f.call({action:'next'}),/CURSOR_REJECTED/);
 }));

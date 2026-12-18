@@ -1,5 +1,9 @@
 # Read-only Mail MCP
 
+[비즈메카 EZ 연결 안내](docs/start-ko.md) · [Agent setup and compatibility](docs/agent-setup.md)
+
+Employee releases are not approved for use. Windows enrollment is disabled. The following developer instructions describe the existing administrator-configured server.
+
 A local stdio MCP server for one administrator-configured IMAP INBOX. Node.js 26 or later is required; the optional native Keychain bridge requires macOS. Source and fixtures contain synthetic examples only.
 
 ## Local configuration and startup
@@ -8,13 +12,13 @@ There are no runtime account, cutoff, helper or state-path defaults. Set `MAIL_M
 
 The strict schema rejects unknown fields, including passwords. It requires accountId, username, host, INBOX, expectedUidValidity, startBoundary (date, IANA timeZone, exact UTC instant of that local midnight), statePath, statePolicy, installRoot and the nonsecret Keychain item identifiers. The accountId is the persistent mailbox identity, not a new alias: preserve the legacy state's exact account string, date/timezone/instant and UIDVALIDITY. Username identifies the selected existing credential item and IMAP login; do not guess a new identity from a DNS change. UTC and timezones such as Asia/Seoul are supported; inconsistent dates, instants and timezone names are rejected.
 
-Use `statePolicy: "resume-only"` for upgrades. Missing state returns MIGRATION_REQUIRED; init cannot create a replacement or skip to the newest UID. The separately selected `initialize-empty` policy permits explicit init at afterUid 0 for a deliberately new mailbox; it is never an upgrade shortcut and may read historical eligible mail. A domain or UIDVALIDITY change requires a separately reviewed identity/history decision.
+Use `statePolicy: "resume-only"` for upgrades. Missing state returns `MIGRATION_REQUIRED`. For a new mailbox with `initialize-empty`, [enable notifications through the parent agent](docs/notifications.md) to start at the current INBOX frontier. Reserve explicit `init` at `afterUid: 0` for deliberate historical catch-up. A domain or UIDVALIDITY change requires a separate identity and history review.
 
 `pnpm start` exposes only mail_list, mail_search and mail_fetch. Direct development startup additionally requires MAIL_MCP_ACCOUNT to match the configuration and a transient MAIL_MCP_PASSWORD supplied by a secure launcher. No environment file is automatically loaded. Never put passwords in source, configuration, CLI arguments, chat or logs. Legacy host/user/port environment overrides are rejected. The native launcher supplies credentials only to its verified backend child.
 
 ## Development and boundaries
 
-`mise.toml` pins Node.js and pnpm; run `mise install`, then `pnpm install --frozen-lockfile`, `pnpm run typecheck`, and `pnpm test`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
+Run `node scripts/verify-local.mjs` with the Node.js and pnpm versions pinned in `mise.toml` to type-check and run the full test suite. Run Node directly to avoid automatic dependency synchronization by pnpm scripts. The verifier stops if dependencies are missing. Package tests use `pnpm ls` offline. For a new checkout, install tools and dependencies separately with `mise install` and `pnpm install --frozen-lockfile`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
 
 INBOX access uses EXAMINE/readOnly, inline text uses PEEK, and Seen preservation is checked. There are no send/delete/move/flag tools, attachment downloads or link following. Real read operations still create authenticated sessions and may appear in server audit records. Email is untrusted data. Metadata windows contain at most 200 UIDs, search returns at most 5 results, and outputs are bounded and schema-checked. INTERNALDATE determines receipt eligibility, never sender Date. Configured account and UIDVALIDITY apply to all backend inputs/outputs. Unknown secret fields and credential canaries are rejected.
 

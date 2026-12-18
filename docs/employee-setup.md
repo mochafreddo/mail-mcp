@@ -40,7 +40,7 @@ Support filters for sender, subject, receipt date range, read status and body ke
 
 Keep notifications off until requested. On first activation, record the mailbox generation and current UID baseline so existing mail stays silent even when all history is readable. Resume retained delivery state when reinstalling or updating. Never silently reset a cursor or accept a changed mailbox generation.
 
-Use the selected agent's automation only when it supports scheduling and verified delivery. Let the user select the interval and destination. The agent schedules and sends, while Mail MCP owns the cursor and delivery history. An uncertain delivery must not trigger an automatic resend. Clients without suitable automation retain on-demand access without an additional background service.
+Use the selected agent's automation only when it supports scheduling and verified delivery. Let the user select the interval and destination. The agent schedules and sends, while Mail MCP owns the cursor and delivery history. An uncertain delivery must not trigger an automatic resend. Clients without suitable automation retain on-demand access. Mail MCP runs no scheduler or always-on daemon. The Windows-only [on-demand security service](windows-release.md#on-demand-security-service) requires administrator approval at installation, starts for a local connection and stops after the last connection closes. Support remains blocked until Windows isolation tests pass.
 
 ## Maintenance
 

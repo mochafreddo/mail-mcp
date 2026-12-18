@@ -22,4 +22,53 @@ jobs:
         with:
           version: 2026.11.10
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
+      - run: node scripts/verify-local.mjs
+
+  windows-native:
+    name: Windows x64 native tests and launcher build
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run synthetic tests and link an unsigned launcher
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC_MISSING' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $out = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\mail-mcp-native"
+          @'
+          constexpr wchar_t version[] = L"0.0.0";
+          constexpr char publisher[] = "synthetic";
+          constexpr struct { const wchar_t* path; const char* hash; } payload[] = {
+              {L"app/node.exe", "synthetic"},
+          };
+          '@ | Set-Content -Path "$out\release.h" -Encoding ascii
+          & .\native\windows\compile.ps1 -Out $out.FullName -Root $out.FullName
+      - name: Verify the unsigned launcher refuses employee sessions
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\mail-mcp-native\MailMcp.exe"
+          foreach ($mode in '', '--setup e30', '--confirm-existing', '--repair') {
+            $start = [Diagnostics.ProcessStartInfo]::new($exe, $mode)
+            $start.UseShellExecute = $false
+            $start.RedirectStandardError = $true
+            $start.RedirectStandardOutput = $true
+            $process = [Diagnostics.Process]::Start($start)
+            try {
+              if (!$process.WaitForExit(5000)) {
+                $process.Kill($true)
+                throw 'LAUNCHER_TIMEOUT'
+              }
+              if ($process.ExitCode -ne 1 -or $process.StandardOutput.ReadToEnd() -ne '' -or
+                  $process.StandardError.ReadToEnd().Trim() -cne 'APPLICATION_ISOLATION_REQUIRED') {
+                throw 'UNEXPECTED_LAUNCHER_RESULT'
+              }
+            } finally {
+              $process.Dispose()
+            }
+          }

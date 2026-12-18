@@ -32,7 +32,9 @@ try{
   const request=workflowRequest.parse(JSON.parse(input));
   action=request.action;
   stage='workflow';
-  const result=request.action==='next'?await withCatchupAdapter(mail=>workflow(request,{mail})):await workflow(request);
+  const result=request.action==='next'||request.action==='activate'
+    ?await withCatchupAdapter(mail=>workflow(request,{mail}))
+    :await workflow(request);
   report({status:result.status});
   process.stdout.write(JSON.stringify(result)+'\n');
 }catch(failure){
