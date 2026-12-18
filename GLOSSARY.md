@@ -25,3 +25,7 @@ Domain terms used in the code, tests and reviews of this repository.
 **diagnostic snapshot**: the read-only value an INBOX connection reports about its authentication: the number of connection attempts, the observed authentication method and command count, and the classified failure (fixed enums only, never server text). Read with `connection.diagnostics()`; the diagnostic harness returns it to the caller.
 
 **alert acceptance**: confirmation by the messaging service that it accepted an incident or recovery alert for its intended destination. A service message ID or official message record ties the confirmation to the send attempt, destination, and alert content.
+
+**support report**: an employee's report of a problem installing or using Mail MCP for maintainers to investigate. It is separate from mail notifications and operational alerts.
+
+**notification start**: the point at which a user first enables notifications for an INBOX. Its **UID baseline** excludes existing mail from notifications even when the user can read that mail on demand.
