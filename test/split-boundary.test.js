@@ -82,6 +82,10 @@ test('workflow-only update changes workflow bytes but leaves frozen helper, sign
   const built=await buildBackend(project,backend);const before=await fingerprints(backend);
   const identity=()=>{const r=spawnSync('/usr/bin/codesign',['-d','--verbose=4',backend+'/MailMcpBridge'],{encoding:'utf8'});assert.equal(r.status,0);return r.stderr.split('\n').find(l=>l.startsWith('CDHash='));};const originalIdentity=identity();
   await buildWorkflow(project,tmp+'/workflow-a');
+  const automation='/src/typed/notification-automation.ts';
+  assert.equal(existsSync(backend+'/payload'+automation),false);
+  const {notifications}=await import(tmp+'/workflow-a'+automation);
+  assert.equal((await notifications({action:'enable',intervalMinutes:5,destination:'room'},{})).status,'AUTOMATION_UNAVAILABLE');
   assert.equal(existsSync(tmp+'/workflow-a/src/backend-mail.js'),false);assert.equal(existsSync(tmp+'/workflow-a/node_modules/imapflow'),false);
   for(const n of WORKFLOW_FILES){await mkdir(path.dirname(source+'/src/'+n),{recursive:true});await copyFile(project+'/src/'+n,source+'/src/'+n);}
   const marker=tmp+'/WORKFLOW_WAS_LOADED';

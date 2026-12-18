@@ -25,7 +25,7 @@ export const BACKEND_BRIDGE=RUNTIME_CONFIG.installRoot+'/MailMcpBridge';
 const bridgeFailures=['INTEGRITY_REJECTED','INSTALLATION_NOT_APPROVED','KEYCHAIN_LOCKED'];
 const credentialFailures=['KEYCHAIN_LOCKED','KEYCHAIN_AUTH_FAILED','KEYCHAIN_USER_INTERACTION_REQUIRED','KEYCHAIN_ITEM_NOT_FOUND','KEYCHAIN_UNAVAILABLE'];
 const inspectionFailures=['UIDVALIDITY_RESET_REQUIRED','AUTH_FAILED','IMAP_UNAVAILABLE','TIMEOUT','READ_ONLY_REQUIRED'];
-async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<void>)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
+async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<CallResult>)=>Promise<T>,transportFactory?:TransportFactory):Promise<T>{
   if(!transportFactory&&(!BACKEND_BRIDGE.startsWith('/')||/[\x00-\x1f\x7f]/.test(BACKEND_BRIDGE)))throw Error('MCP_UNAVAILABLE');
   const transport:ClientTransport=transportFactory?transportFactory():new StdioClientTransport({command:BACKEND_BRIDGE,args:[PUBLIC_ACCOUNT],env:{PATH:'/usr/bin:/bin'},stderr:'pipe'});
   // Native raw diagnostics never forwarded; only exact safe classifications retained.
@@ -36,7 +36,7 @@ async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<void>)=>P
       try{const v:unknown=JSON.parse(line);const code=errorField(v,'error');if(typeof code==='string'&&credentialFailures.includes(code))failure=code;}catch{}
     }});
   const client=new Client({name:'mailbox-only-client',version:'0.6.0'});
-  let opening;
+  let opening:Promise<CallResult>|undefined;
   const ensure=()=>opening??=(async()=>{
     try{await client.connect(transport,{timeout:10000});}catch{throw Error(failure||'MCP_UNAVAILABLE');}
     const listed=await client.listTools();
@@ -49,11 +49,13 @@ async function withMailClient<T>(action:(call:Call,inspect:()=>Promise<void>)=>P
     }
     const output=backendOutputs.list.safeParse(inspection.structuredContent);
     if(!output.success||!('uidNext' in output.data))throw Error('MCP_CONFIG_MISMATCH');
+    return inspection;
   })();
   try{
     return await action(async (request:unknown)=>{
       const {name,args}=checked(request);
       // Workflow holds the state lock before this lazy first network access.
+      if(!opening&&'inspect' in args&&args.inspect)return ensure();
       await ensure();
       const result=await client.callTool({name,arguments:args},undefined,{timeout:35000});
       if(!result.isError&&errorField(result.structuredContent,'configDigest')!==CONFIG_DIGEST)throw Error('MCP_CONFIG_MISMATCH');
@@ -79,6 +81,11 @@ export async function withCatchupAdapter<T>(action:(mail:MailAdapter)=>Promise<T
       return result.structuredContent;
     };
     return action({
+      inspect:async()=>{
+        const output=backendOutputs.list.safeParse(await invoke('mail_list',{inspect:true}));
+        if(!output.success||!('uidNext' in output.data))throw Error('OUTPUT_REJECTED');
+        return output.data;
+      },
       page:async(cursor,options)=>{
         const output=backendOutputs.list.safeParse(await invoke('mail_list',{cursor,refreshSnapshot:options.refreshSnapshot}));
         if(!output.success||!('messages' in output.data))throw Error('OUTPUT_REJECTED');

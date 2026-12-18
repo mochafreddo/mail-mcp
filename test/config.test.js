@@ -40,7 +40,7 @@ test('missing, symlinked or writable config never starts a backend or creates a 
    assert.equal(r.stderr,'',entry);
   }
  }
- for(const action of [{action:'next'},{action:'init',uidValidity:'777',afterUid:0}]){
+ for(const action of [{action:'next'},{action:'activate'},{action:'init',uidValidity:'777',afterUid:0}]){
   const r=spawnSync(process.execPath,['src/backend-request.js'],{input:JSON.stringify(action),encoding:'utf8',env:{PATH:'/usr/bin:/bin',MAIL_MCP_CONFIG:file}});assert.equal(JSON.parse(r.stdout).error,'MIGRATION_REQUIRED');assert.notEqual(r.status,0);
  }
  assert.equal(existsSync(cfg.statePath),false);

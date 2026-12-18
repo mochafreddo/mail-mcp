@@ -149,6 +149,87 @@ test('probe rejects incomplete inspection even with the correct configuration di
  const inspectResult={content:[],structuredContent:{configDigest:CONFIG_DIGEST}};
  assert.deepEqual(await served(contractServer({inspectResult}),probeMailbox),{stage:'MCP',error:'MCP_CONFIG_MISMATCH'});
 });
+for(const existing of [0,7]){
+ test(`activate excludes ${existing} existing messages and includes an arrival during activation`,()=>fixture(async f=>{
+  f.add(existing);
+  assert.equal((await f.call({action:'status'})).status,'EXPLICIT_START_REQUIRED');
+  await assert.rejects(f.call({action:'activate',afterUid:42}));
+  let inspections=0;
+  const server=createCatchupServer(backendMail({
+   async inspect(){
+    inspections++;
+    await assert.rejects(f.call({action:'status'}),{message:'STATE_LOCKED'});
+    f.add(1);
+    return {...inspectOutput,uidNext:existing+inspections};
+   },
+   async page(){assert.fail('activation read mail');},
+   async windowBody(){assert.fail('activation fetched a body');}
+  }));
+  const start=await served(server,transport=>withCatchupAdapter(mail=>workflow({action:'activate'},{mail,file:f.file}),transport));
+  assert.equal(inspections,1);
+  assert.equal(start.status,'ACTIVATED');
+  assert.deepEqual(start.cursor,{uidValidity:'777',afterUid:existing,upperUid:existing});
+  const next=await f.call({action:'next'});
+  assert.equal(next.body.uid,existing+1);
+  assert.deepEqual(f.calls,[[existing,existing+1]]);
+ }));
+}
+test('activate validates the full retained snapshot without resetting ready, uncertain or accepted state',()=>fixture(async f=>{
+ let uidNext=1,uidValidity='777';
+ f.mail.inspect=async()=>({uidNext,uidValidity});
+ await f.call({action:'activate'});
+ f.add(3);
+ const {deliveryId}=await f.call({action:'next'});
+ uidNext=5;
+ async function resume(expected){
+  const before=await readFile(f.file);
+  assert.equal((await f.call({action:'activate'})).status,expected);
+  assert.deepEqual(await readFile(f.file),before);
+ }
+ await resume('RESUMED');
+ await f.call({action:'reserve',deliveryId});
+ await resume('DELIVERY_RECONCILIATION_REQUIRED');
+ await f.call({action:'accepted',deliveryId,acceptanceRef:'receiver-id'});
+ assert.equal((await f.call({action:'next'})).body.uid,2);
+ await resume('RESUMED');
+ const before=await readFile(f.file);
+ uidNext=3;
+ await assert.rejects(f.call({action:'activate'}),{message:'CURSOR_REJECTED'});
+ uidNext=5;uidValidity='888';
+ await assert.rejects(f.call({action:'activate'}),{message:'UIDVALIDITY_RESET_REQUIRED'});
+ assert.deepEqual(await readFile(f.file),before);
+}));
+test('activate rejects invalid metadata before publishing a baseline',()=>fixture(async f=>{
+ for(const uidNext of [0,1.25,4294967297]){
+  const inspectResult={content:[],structuredContent:{...inspectOutput,uidNext}};
+  await assert.rejects(served(contractServer({inspectResult}),transport=>withCatchupAdapter(
+   mail=>workflow({action:'activate'},{mail,file:f.file}),transport)),{message:'OUTPUT_REJECTED'});
+ }
+ await assert.rejects(readFile(f.file),{code:'ENOENT'});
+}));
+test('activate observes the current frontier even on an already connected adapter',()=>fixture(async f=>{
+ let uidNext=1;
+ const server=createCatchupServer(backendMail({inspect:async()=>({...inspectOutput,uidNext})}));
+ await served(server,transport=>withCatchupAdapter(async mail=>{
+  assert.equal((await mail.inspect()).uidNext,1);
+  uidNext=8;
+  const start=await workflow({action:'activate'},{file:f.file,mail});
+  assert.equal(start.cursor.afterUid,7);
+ },transport));
+}));
+test('activate through the CLI leaves populated INBOX history readable and silent',()=>fixture(async f=>{
+ const {invoke}=await cliFixture(f,'missing-text');
+ const start=invoke({action:'activate'},undefined,['--monitor-evidence']);
+ assert.equal(start.status,0,start.stdout);
+ assert.equal(JSON.parse(start.stderr).action,'activate');
+ assert.deepEqual(JSON.parse(start.stdout).cursor,{uidValidity:'777',afterUid:2,upperUid:2});
+ assert.equal(JSON.parse(invoke({action:'next'}).stdout).status,'CAUGHT_UP');
+ const connection=syntheticInbox();
+ try{
+  const page=await catchupRead(connection).page({uidValidity:'777',afterUid:0,upperUid:2});
+  assert.deepEqual(page.messages.map(m=>m.uid),[1,2]);
+ }finally{connection.close();}
+}));
 test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
  const result=await served(createCatchupServer(backendMail()),transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
