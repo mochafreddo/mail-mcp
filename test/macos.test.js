@@ -5,7 +5,8 @@ import {createHash} from 'node:crypto';
 import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {prepareBundle, checkPayload} from '../native/macos/package.mjs';
+import {prepareBundle, checkPayload, verifyPackage} from '../native/macos/package.mjs';
+import {fingerprints} from '../scripts/split-build.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'macos check-'));
@@ -53,6 +54,40 @@ test('macOS packaging refuses a wrong runtime pin, links and accidental settings
   rmSync(path.join(resources,'link.js'));
   writeFileSync(path.join(resources,'app/.env'),'');
   assert.throws(()=>checkPayload(resources,digest),/PACKAGE_FILE_REJECTED/);
+});
+
+test('macOS checks the built archive against the release manifest', {skip:process.platform!=='darwin'}, async t=>{
+  const {out, contents} = fixture(t);
+  const payload = path.join(out, 'payload');
+  const launcher = path.join(contents, 'MacOS/MailMCP');
+  writeFileSync(launcher, 'original', {mode:0o755});
+  const manifest = {version:'1.2.3', files:await fingerprints(payload)};
+  function build(name, location='/Library/MailMCP/1.2.3', version='1.2.3') {
+    const archive = path.join(out, name + '.pkg');
+    execFileSync('/usr/bin/pkgbuild', ['--root', payload, '--component-plist', path.join(out, 'components.plist'),
+      '--identifier', 'com.example.test', '--version', version, '--install-location', location, archive]);
+    return archive;
+  }
+  await verifyPackage(build('valid'), manifest);
+  await assert.rejects(verifyPackage(build('misplaced', '/Applications'), manifest), /PACKAGE_METADATA_REJECTED/);
+  await assert.rejects(verifyPackage(build('wrong-version', '/Library/MailMCP/1.2.3', '1.2.4'), manifest), /PACKAGE_METADATA_REJECTED/);
+
+  const extra = path.join(contents, 'extra');
+  writeFileSync(extra, 'unexpected');
+  const added = build('added');
+  rmSync(extra);
+  const rootFile = path.join(payload, '__proto__');
+  writeFileSync(rootFile, 'unexpected');
+  const unexpectedRoot = build('unexpected-root');
+  rmSync(rootFile);
+  writeFileSync(launcher, 'modified');
+  const altered = build('altered');
+  rmSync(launcher);
+  const missing = build('missing');
+  writeFileSync(launcher, 'original', {mode:0o755});
+  for (const archive of [added, altered, missing, unexpectedRoot]) {
+    await assert.rejects(verifyPackage(archive, manifest), /PACKAGE_PAYLOAD_REJECTED/);
+  }
 });
 
 test('macOS launcher preserves MCP stdio and commits only confirmed matching profiles', {
