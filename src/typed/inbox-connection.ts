@@ -14,7 +14,7 @@ export type InboxConnection={
  diagnostics():DiagnosticSnapshot;
  close():void;
 };
-export type ConnectionOptions={config:()=>MailConfig;clientFactory?:(options:ImapFlowOptions)=>ImapFlow};
+export type ConnectionOptions={config:()=>MailConfig;clientFactory?:(options:ImapFlowOptions)=>ImapFlow;onAuthenticated?:()=>void};
 
 function refuseDispatchAfterClose(client:ImapFlow,closed:()=>boolean){
  const originalExec=Reflect.get(client,'exec');
@@ -25,7 +25,7 @@ function refuseDispatchAfterClose(client:ImapFlow,closed:()=>boolean){
  });
 }
 
-export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o)}:ConnectionOptions):InboxConnection {
+export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o),onAuthenticated}:ConnectionOptions):InboxConnection {
  let attempts=0,authMethod:AuthMethod='NOT_OBSERVED',authCommandCount=0,stopped=false;
  let failure:AuthFailure|null=null,dispatchDiagnostic:ReturnType<typeof dispatchResponseDiagnostic>|null=null;
  let examine:ExamineResponse={};
@@ -46,6 +46,7 @@ export function openInboxConnection({config,clientFactory=o=>new ImapFlow(o)}:Co
    if(stopped)throw new MailError('SESSION_CLOSED');
    await created.connect();
    if(stopped)throw new MailError('SESSION_CLOSED');
+   if(authCommandCount===1)onAuthenticated?.();
    return created;
   })();
   return initializing;

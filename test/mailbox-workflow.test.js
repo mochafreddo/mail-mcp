@@ -9,7 +9,7 @@ import { workflow,mailboxStateSchema,initialMailboxState } from '../src/mailbox-
 import { withStateStore } from '../src/typed/atomic-store.ts';
 import { openInboxConnection } from '../src/inbox-connection.js';import { catchupRead } from '../src/catchup-read.js';
 import {createFixedBackendServer as createCatchupServer} from '../src/backend-server.js';
-import { withCatchupAdapter } from '../src/backend-client.js';
+import { probeMailbox,withCatchupAdapter } from '../src/backend-client.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { backendSchemas } from '../src/backend-protocol.js';
 import { CONFIG_DIGEST } from '../src/mail-protocol.js';
@@ -145,6 +145,10 @@ const inspectOutput={configDigest:CONFIG_DIGEST,account:'primary',mailbox:'INBOX
 function contractServer({fetchResult,page=inspectOutput,inspectResult={content:[{type:'text',text:'{}'}],structuredContent:inspectOutput}}){const server=new McpServer({name:'synthetic-contract',version:'1'});
  for(const method of ['list','search','fetch'])server.registerTool('mail_'+method,{inputSchema:backendSchemas[method]},async raw=>method==='fetch'?fetchResult():raw.inspect?inspectResult:{content:[{type:'text',text:'{}'}],structuredContent:page});return server;}
 const window1={uidValidity:'777',afterUid:0,upperUid:1};
+test('probe rejects incomplete inspection even with the correct configuration digest',async()=>{
+ const inspectResult={content:[],structuredContent:{configDigest:CONFIG_DIGEST}};
+ assert.deepEqual(await served(contractServer({inspectResult}),probeMailbox),{stage:'MCP',error:'MCP_CONFIG_MISMATCH'});
+});
 test('monitor next reaches catch-up through the catch-up adapter and backend server in one process',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});
  const result=await served(createCatchupServer(backendMail()),transport=>withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
