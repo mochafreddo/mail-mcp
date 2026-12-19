@@ -1,7 +1,30 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
+import {chmodSync, linkSync, lstatSync, mkdirSync, mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+import {buildEmployee, fingerprints, SPLIT_VERSION} from '../../scripts/split-build.mjs';
+
+const installLocation = version => '/Library/MailMCP/' + version;
+
+export async function publishVerifiedPackage(archive, manifest, out) {
+  const {version, files} = manifest;
+  using scratch = mkdtempDisposableSync(path.join(path.dirname(archive), 'verify-'));
+  const expanded = path.join(scratch.path, 'expanded');
+  execFileSync('/usr/sbin/pkgutil', ['--expand-full', archive, expanded]);
+  const metadata = execFileSync('/usr/bin/xmllint', [
+    '--nonet', '--xpath', 'concat(/pkg-info/@version, ":", /pkg-info/@install-location)',
+    path.join(expanded, 'PackageInfo')
+  ], {encoding:'utf8'});
+  if (metadata.replace(/\n$/, '') !== version + ':' + installLocation(version)) throw Error('PACKAGE_METADATA_REJECTED');
+  const payload = path.join(expanded, 'Payload');
+  const roots = new Set(Object.keys(files).map(name => name.split('/')[0]));
+  if (!isDeepStrictEqual(new Set(readdirSync(payload)), roots)) throw Error('PACKAGE_PAYLOAD_REJECTED');
+  const actual = await fingerprints(payload);
+  if (!isDeepStrictEqual(actual, files)) throw Error('PACKAGE_PAYLOAD_REJECTED');
+  linkSync(archive, path.join(out, path.basename(archive)));
+  writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(manifest) + '\n', {flag:'wx'});
+}
 
 function file(name) {
   if (!lstatSync(name).isFile()) throw Error('REGULAR_FILE_REQUIRED');
@@ -65,7 +88,6 @@ if (import.meta.main) {
       application === '-' || installer === '-') throw Error('RELEASE_INPUT_REQUIRED');
   const out = path.resolve(destination);
   process.umask(0o022);
-  const {buildEmployee, fingerprints, SPLIT_VERSION} = await import('../../scripts/split-build.mjs');
   const {version, id, contents} = prepareBundle(out, SPLIT_VERSION, team);
   const resources = path.join(contents, 'Resources');
   await buildEmployee(path.resolve(import.meta.dirname, '../..'), resources);
@@ -87,9 +109,11 @@ if (import.meta.main) {
     'anchor apple generic and certificate leaf[subject.OU] = "' + team + '" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', app]);
   const files=await fingerprints(path.join(out,'payload'));
   const manifest={version,platform:'darwin',arch:process.arch,entry:'MailMCP.app/Contents/MacOS/MailMCP',changes,files};
-  writeFileSync(path.join(out,'manifest.json'),JSON.stringify(manifest)+'\n',{flag:'wx'});
+  using staging = mkdtempDisposableSync(path.join(out, '.package-'));
+  const archive = path.join(staging.path, 'MailMCP-' + version + '-' + arch + '.pkg');
   execFileSync('/usr/bin/pkgbuild', ['--root', path.join(out, 'payload'), '--ownership', 'recommended',
     '--component-plist', path.join(out, 'components.plist'), '--identifier', id + '.v' + version,
-    '--version', version, '--install-location', '/Library/MailMCP/' + version,
-    '--sign', installer, '--timestamp', path.join(out, 'MailMCP-' + version + '-' + arch + '.pkg')]);
+    '--version', version, '--install-location', installLocation(version),
+    '--sign', installer, '--timestamp', archive]);
+  await publishVerifiedPackage(archive, manifest, out);
 }

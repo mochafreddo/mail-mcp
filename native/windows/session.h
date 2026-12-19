@@ -38,8 +38,8 @@ inline Command parse(const std::vector<std::wstring>& args) {
     throw "COMMAND_REJECTED";
 }
 
-inline void checkClient(unsigned long child, unsigned long client, bool running) {
-    require(child != 0 && child == client && running, "PIPE_REJECTED");
+inline void checkPeer(unsigned long expected, unsigned long observed, bool running) {
+    require(expected != 0 && expected == observed && running, "PIPE_REJECTED");
 }
 
 template<class Windows>

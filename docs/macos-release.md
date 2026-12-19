@@ -13,9 +13,10 @@ node --test test/macos.test.js
 node native/macos/package.mjs "$OUT" "$NODE_SHA256" "$TEAM_ID" "$PROFILE_PATH" "$APPLICATION_IDENTITY" "$INSTALLER_IDENTITY" "$RELEASE_NOTES"
 ```
 
-4. Inspect the staged app under `$OUT/payload`. Check the signed runtime and the app's entitlements. Only the launcher should have the dedicated Keychain group. Confirm that the shared `buildEmployee` payload contains no mailbox data or account configuration.
-5. Review the generated `manifest.json` against the signed payload and the supplied release notes. Publish its SHA-256 through the independent channel with the package digest.
-6. Notarize the signed package and staple the ticket. Publish the SHA-256 of the final package through an authenticated channel independent of its download. Keep the approved version, architecture and Team ID with that digest. Never accept a digest supplied only alongside a download.
+4. Stop if the build fails, even if a `.pkg` exists. The build stages the package privately and expands it with `pkgutil --expand-full` without installing it. Before placing the package and `manifest.json` in `$OUT`, it checks the version and destination `/Library/MailMCP/<version>` and compares payload file paths and SHA-256 digests with the staged files. This comparison excludes nested empty directories and installer scripts.
+5. Inspect the staged app under `$OUT/payload`. Check the signed runtime and the app's entitlements. Only the launcher should have the dedicated Keychain group. Confirm that the shared `buildEmployee` payload contains no mailbox data or account configuration.
+6. Review the generated `manifest.json` against the signed payload and the supplied release notes. Publish its SHA-256 through the independent channel with the package digest.
+7. Notarize the signed package and staple the ticket. Publish the SHA-256 of the final package through an authenticated channel independent of its download. Keep the approved version, architecture and Team ID with that digest. Never accept a digest supplied only alongside a download.
 
 ## Verify before installation
 
