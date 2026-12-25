@@ -31,14 +31,15 @@ Use this page when a user gives you this repository and asks for help connecting
 
    Leave out `--since` for all history. `--time-zone` defaults to the device's zone.
 
-6. Read the JSON result. `installed` means that the account was verified and every chosen app was registered. Follow the [reload step](client-registration.md#clients) for each app, then call `mail_status` with empty arguments. Without a saved password, this opens the password dialog. Require `ready: true`.
+6. Read the JSON result. `installed` means that setup signed in to the account, the installed server starts and every chosen app was registered. Follow the [reload step](client-registration.md#clients) for each app, then call `mail_status` with empty arguments. Without a saved password, this opens the password dialog. Require `ready: true`.
 
 Setup prints one JSON line and exits 0 only for `installed` and `removed`.
 
 | Result | Next step |
 | --- | --- |
-| `incomplete` | `clients` names each app that was not registered or not removed. `conflict` means that a `mail-mcp` entry exists that setup did not write. `unavailable` means that the app was not found. Ask the user before changing that entry, then run setup again. |
+| `incomplete` | `clients` names each app that was not registered or not removed. `conflict` means that a `mail-mcp` entry exists that setup did not write. `unavailable` means that the app was not found. Ask the user before changing that entry, then run setup again. If an app that should lose access is named, nothing else has changed yet. |
 | `USER_CANCELLED` | The user closed a dialog. Run setup again when they are ready. |
+| `SETUP_RUNNING` | Another run is still open, often because its dialog waits for an answer. Ask the user to answer or cancel that dialog. |
 | `CLIENTS_REQUIRED`, `INPUT_REJECTED` | Correct the command. |
 | `CLIENT_UNAVAILABLE` | A chosen app was not found on this device. Ask the user to choose again. |
 | `RUNTIME_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE`, `IMAP_UNAVAILABLE` | Check the network and run setup again. |

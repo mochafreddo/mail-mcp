@@ -43,7 +43,7 @@ function fixture(t) {
       if(pass!==password) return {stage:'AUTHENTICATION',error:'AUTH_FAILED'};
       return {stage:'INBOX',uidValidity:f.generation,uidNext:3};
     },
-    check:async(server,saved)=>{f.checks.push({server,saved});},
+    check:async server=>{f.checks.push(server);},
     receipt:()=>JSON.parse(readFileSync(join(home,'.mail-mcp/receipt.json'),'utf8')),
     settings:()=>['.codex/config.toml','.claude.json'].map(name=>join(home,name)).filter(existsSync).map(file=>readFileSync(file,'utf8')).join('\n'),
     install:request=>install(request,f),
@@ -64,8 +64,8 @@ for(const saving of [false,true]) test(`setup connects one account and keeps the
   assert.equal(f.receipt().startBoundary.utc,'2025-12-31T15:00:00.000Z');
   assert.equal(statSync(join(f.home,'.mail-mcp/receipt.json')).mode&0o777,0o600);
   const app=join(f.home,'.mail-mcp/app');
-  assert.deepEqual(f.checks,[{saved:saving,server:{command:join(app,'node'),
-    args:['--use-system-ca','--disable-sigusr1',join(app,'src/employee.js')]}}]);
+  assert.deepEqual(f.checks,[{command:join(app,'node'),
+    args:['--use-system-ca','--disable-sigusr1',join(app,'src/employee.js')]}]);
   const files=readdirSync(f.home,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile())
     .map(entry=>readFileSync(join(entry.parentPath,entry.name),'utf8')).join('\n');
   const everywhere=files+JSON.stringify(result);
@@ -141,6 +141,22 @@ test('only chosen clients stay registered and an occupied name is reported',asyn
   assert.equal(readFileSync(join(f.home,'.codex/config.toml'),'utf8').includes('mail-mcp'),false);
 });
 
+test('an app that loses access never gets a changed start date',async t=>{
+  const f=fixture(t);
+  await f.install({clients:['codex','claude-code'],since:'2026-01-01',timeZone:'UTC'});
+  const change={clients:['codex'],since:'all'};
+  const file=join(f.home,'.claude.json'),registered=readFileSync(file,'utf8');
+  writeFileSync(file,registered.replace('--use-system-ca','--edited'));
+  f.saving=true;
+  assert.deepEqual(await f.install(change),{stage:'incomplete',clients:{'claude-code':'conflict'}});
+  assert.equal(f.receipt().startBoundary.date,'2026-01-01');
+  assert.equal(f.saved,undefined);
+  writeFileSync(file,registered);
+  await assert.rejects(install(change,{...f,check:async()=>{throw Error('interrupted');}}));
+  assert.equal(readFileSync(file,'utf8').includes('mail-mcp'),false);
+  assert.deepEqual(Object.keys(f.receipt().registrations),['codex']);
+});
+
 test('an update replaces a registration whose start command changed',async t=>{
   const f=fixture(t);
   await f.install({clients:['claude-code']});
@@ -176,23 +192,25 @@ test('remove keeps the receipt until a changed registration can be removed',asyn
   f.saving=true;
   await f.install({clients:['codex','claude-code']});
   const file=join(f.home,'.claude.json'),original=readFileSync(file,'utf8');
-  writeFileSync(file,original.replace('--use-system-ca','--edited'));
-  assert.deepEqual(await f.remove(),{stage:'incomplete',clients:['claude-code']});
+  const withoutId=JSON.parse(original);
+  delete withoutId.mcpServers['mail-mcp'].env;
+  for(const edited of [original.replace('--use-system-ca','--edited'),JSON.stringify(withoutId)]) {
+    writeFileSync(file,edited);
+    assert.deepEqual(await f.remove(),{stage:'incomplete',clients:['claude-code']});
+    assert.equal(readFileSync(file,'utf8'),edited);
+  }
   assert.equal(f.saved,undefined);
   assert.deepEqual(Object.keys(f.receipt().registrations),['claude-code']);
   writeFileSync(file,original);
   assert.deepEqual(await f.remove(),{stage:'removed'});
 });
 
-test('the installed server check signs in only when a password was saved',async t=>{
+test('the installed server check starts the server without signing in',async t=>{
   const {home}=fixture(t);
   const log=join(home,'calls');
   const server=mode=>({command:process.execPath,args:[fileURLToPath(new URL('./fixtures/setup-server.mjs',import.meta.url)),log,mode]});
-  await checkServer(server('ready'),false);
+  await checkServer(server('ready'));
   assert.equal(existsSync(log),false);
-  await assert.rejects(checkServer(server('missing'),false),{code:'CHECK_FAILED'});
-  await checkServer(server('ready'),true);
-  assert.equal(readFileSync(log,'utf8'),'mail_status\n');
-  await assert.rejects(checkServer(server('failure'),true),{code:'CHECK_FAILED'});
-  await assert.rejects(checkServer({command:join(home,'absent'),args:[]},false),{code:'CHECK_FAILED'});
+  await assert.rejects(checkServer(server('missing')),{code:'CHECK_FAILED'});
+  await assert.rejects(checkServer({command:join(home,'absent'),args:[]}),{code:'CHECK_FAILED'});
 });

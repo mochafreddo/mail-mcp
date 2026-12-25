@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync,readdirSync,rmdirSync,rmSync} from 'node:fs';
+import {existsSync,readdirSync,renameSync,rmdirSync,rmSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter} from 'node:path';
 import {isDeepStrictEqual,parseArgs} from 'node:util';
@@ -9,7 +9,7 @@ import {z} from 'zod';
 import {changeRegistration,detectClients,previewRemoval} from './client-registration.js';
 import {setupDialogs} from './dialogs.js';
 import {installPaths,startCommand} from './install-paths.js';
-import {keychainPassword} from './keychain.js';
+import {keychainPassword,loginKeychain} from './keychain.js';
 import {MailError} from './mail.js';
 import {address,clientId,deleteReceipt,readReceipt,writeReceipt} from './receipt.js';
 import {previewReceiptBoundary} from './receipt-boundary.js';
@@ -63,6 +63,13 @@ function unregister(detection,client,{id,server}) {
   return left.status==='conflict' && !left.unresolved;
 }
 
+function release(file,receipt,client,detection) {
+  if (!unregister(detection,client,receipt.registrations[client])) return false;
+  delete receipt.registrations[client];
+  writeReceipt(file,receipt);
+  return true;
+}
+
 export async function install(request,{home,ui,keychain,discover,check,detection}) {
   const paths=installPaths(home);
   const current=readReceipt(paths.receipt);
@@ -72,15 +79,20 @@ export async function install(request,{home,ui,keychain,discover,check,detection
   const {username,password,uidValidity}=await signIn({ui,discover},current?.username);
   if (current && current.uidValidity!==uidValidity) await ui.confirmNewMailbox();
 
+  const registrations=current?.registrations??{};
+  const statuses={};
+  for (const client of Object.keys(registrations).filter(client=>!clients.includes(client))) {
+    statuses[client]=release(paths.receipt,current,client,detection)?'removed':'conflict';
+  }
+  if (Object.values(statuses).includes('conflict')) return {stage:'incomplete',clients:statuses};
+
   if (savePassword) await keychain.save(password);
   else await keychain.remove();
-  const registrations=current?.registrations??{};
   const record=()=>writeReceipt(paths.receipt,{username,uidValidity,startBoundary,savePassword,registrations});
   record();
 
   const server=startCommand(paths.app);
-  await check(server,savePassword);
-  const statuses={};
+  await check(server);
   for (const client of clients) {
     const old=registrations[client];
     if (old && !isDeepStrictEqual(old.server,server) && !unregister(detection,client,old)) {
@@ -92,13 +104,6 @@ export async function install(request,{home,ui,keychain,discover,check,detection
     statuses[client]=changeRegistration({...detection,client,registrationId:registrations[client].id,
       verifiedServer:server,action:'register',confirmed:true});
   }
-  for (const client of Object.keys(registrations).filter(client=>!clients.includes(client))) {
-    if (unregister(detection,client,registrations[client])) {
-      delete registrations[client];
-      record();
-      statuses[client]='removed';
-    } else statuses[client]='conflict';
-  }
   const done=Object.values(statuses).every(status=>['registered','removed'].includes(status));
   return {stage:done?'installed':'incomplete',clients:statuses,mailSince,passwordSaved:savePassword};
 }
@@ -106,30 +111,27 @@ export async function install(request,{home,ui,keychain,discover,check,detection
 export async function remove({home,ui,keychain,detection}) {
   const paths=installPaths(home);
   const receipt=readReceipt(paths.receipt);
-  const registrations=receipt?.registrations??{};
-  await ui.confirmRemoval({clients:Object.keys(registrations)});
+  const clients=Object.keys(receipt?.registrations??{});
+  await ui.confirmRemoval({clients});
   await keychain.remove();
-  for (const [client,registration] of Object.entries(registrations)) {
-    if (!unregister(detection,client,registration)) continue;
-    delete registrations[client];
-    writeReceipt(paths.receipt,receipt);
-  }
-  const left=Object.keys(registrations);
+  const left=clients.filter(client=>!release(paths.receipt,receipt,client,detection));
   if (left.length) return {stage:'incomplete',clients:left};
   deleteReceipt(paths.receipt);
-  for (const path of paths.copies) rmSync(path,{recursive:true,force:true});
+  if (existsSync(paths.app)) {
+    rmSync(paths.next,{recursive:true,force:true});
+    renameSync(paths.app,paths.next);
+  }
+  for (const path of [paths.next,paths.previous,paths.lock]) rmSync(path,{recursive:true,force:true});
   if (existsSync(paths.base) && !readdirSync(paths.base).length) rmdirSync(paths.base);
   return {stage:'removed'};
 }
 
-export async function checkServer(server,saved) {
+export async function checkServer(server) {
   const client=new Client({name:'mail-setup',version:'1'});
   try {
     await client.connect(new StdioClientTransport({...server,stderr:'ignore'}));
     const {tools}=await client.listTools();
-    const ready=saved?(await client.callTool({name:'mail_status',arguments:{}})).structuredContent?.ready===true
-      :tools.some(({name})=>name==='mail_status');
-    if (!ready) throw Error();
+    if (!tools.some(({name})=>name==='mail_status')) throw Error();
   } catch {
     throw new MailError('CHECK_FAILED');
   } finally {
@@ -154,7 +156,7 @@ if (import.meta.main) {
   try {
     const {action,request}=readArguments();
     const home=homedir();
-    const context={home,ui:setupDialogs,keychain:keychainPassword(),discover:discoverInbox,check:checkServer,
+    const context={home,ui:setupDialogs,keychain:keychainPassword(loginKeychain(home)),discover:discoverInbox,check:checkServer,
       detection:{platform:process.platform,home,binDirs:(process.env.PATH??'').split(delimiter),appDirs:['/Applications']}};
     result=action==='remove'?await remove(context):await install(request,context);
   } catch (error) {

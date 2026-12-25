@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess,{spawnSync} from 'node:child_process';
-import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {dialogScript,runScript} from '../src/dialogs.js';
+import {askPassword,dialogScript,runScript} from '../src/dialogs.js';
 import {keychainPassword} from '../src/keychain.js';
 
 const passwords=['plain','  two  spaces ','"double" and \'single\'','back\\slash \\n $HOME `id` %s','비밀번호 é 🙂','한'.repeat(256)];
@@ -17,21 +17,26 @@ function temporary(t) {
   return directory;
 }
 
-test('Keychain keeps every password exactly, replaces it and forgets it',async t=>{
-  const file=join(temporary(t),'synthetic.keychain-db');
-  const security=(...args)=>assert.equal(spawnSync('/usr/bin/security',args).status,0);
-  security('create-keychain','-p','synthetic',file);
-  const execFile=childProcess.execFile,commands=[];
-  childProcess.execFile=(command,args,...rest)=>{
-    commands.push([command,...args].join(' '));
-    return execFile(command,args,...rest);
-  };
+function interceptCommands(t,run) {
+  const execFile=childProcess.execFile;
+  childProcess.execFile=(command,args,...rest)=>run(execFile,command,args,...rest);
   syncBuiltinESMExports();
   t.after(()=>{
     childProcess.execFile=execFile;
     syncBuiltinESMExports();
   });
-  const keychain=keychainPassword([file]);
+}
+
+test('Keychain keeps every password exactly, replaces it and forgets it',async t=>{
+  const file=join(temporary(t),'synthetic "login".keychain-db');
+  const security=(...args)=>assert.equal(spawnSync('/usr/bin/security',args).status,0);
+  security('create-keychain','-p','synthetic',file);
+  const commands=[];
+  interceptCommands(t,(execFile,command,args,...rest)=>{
+    commands.push([command,...args].join(' '));
+    return execFile(command,args,...rest);
+  });
+  const keychain=keychainPassword(file);
   assert.equal(await keychain.read(),null);
   for(const password of passwords) {
     await keychain.save(password);
@@ -47,7 +52,7 @@ test('Keychain keeps every password exactly, replaces it and forgets it',async t
 });
 
 test('a password that Keychain did not keep is reported',async t=>{
-  const keychain=keychainPassword([join(temporary(t),'missing.keychain-db')]);
+  const keychain=keychainPassword(join(temporary(t),'missing.keychain-db'));
   await assert.rejects(keychain.save('synthetic'),{code:'KEYCHAIN_UNAVAILABLE'});
 });
 
@@ -61,6 +66,24 @@ test('dialog answers come back exactly and failures have fixed codes',async()=>{
   const waiting=assert.rejects(runScript('delay 60',closing.signal),{code:'DIALOG_UNAVAILABLE'});
   closing.abort();
   await waiting;
+});
+
+test('the password entry allows 256 characters of any script',async t=>{
+  const answer=join(temporary(t),'answer');
+  const commands=[];
+  interceptCommands(t,(execFile,command,args,...rest)=>{
+    commands.push([command,...args].join(' '));
+    return execFile('/bin/cat',[answer],...rest);
+  });
+  for(const [password,accepted] of [...passwords,'🙂'.repeat(256)].map(text=>[text,true]).concat(
+    [['',false],['🙂'.repeat(257),false],['two\nlines',false]])) {
+    writeFileSync(answer,password+'\n');
+    const entry=askPassword({username:'test@example.invalid'});
+    if(accepted) assert.equal(await entry,password);
+    else await assert.rejects(entry,{code:'PASSWORD_REJECTED'});
+  }
+  assert.equal(new Set(commands).size,1);
+  assert.equal(commands[0],'/usr/bin/osascript -');
 });
 
 test('dialog text cannot change the script',t=>{

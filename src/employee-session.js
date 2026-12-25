@@ -40,6 +40,7 @@ function passwordInbox({savedPassword,askPassword,open,wait}) {
     const saved=useSaved?await savedPassword():null;
     useSaved=false;
     const password=saved??await askPassword(closing.signal);
+    if (closing.signal.aborted) throw new MailError('SESSION_CLOSED');
     session={password,inbox:reconnectingInbox(()=>open(password))};
     return session;
   }
@@ -92,7 +93,8 @@ export async function serveEmployee(receipt,transport,{askPassword,savedPassword
     inputSchema:{},annotations:{readOnlyHint:true,destructiveHint:false}
   },async()=>{
     try {
-      await mail.inspect();
+      const {uidNext}=await mail.inspect();
+      if (!Number.isSafeInteger(uidNext) || uidNext<1 || uidNext>4294967296) throw new MailError('IMAP_UNAVAILABLE');
       return {content:[{type:'text',text:'INBOX_READY'}],structuredContent:{ready:true}};
     } catch(error) {
       return {isError:true,content:[{type:'text',text:JSON.stringify({error:failureCode(error)})}]};

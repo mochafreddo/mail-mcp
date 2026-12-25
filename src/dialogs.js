@@ -28,7 +28,7 @@ const show=(options,signal)=>runScript(dialogScript(options),signal);
 export async function askPassword({username,notice='',signal}) {
   const password=await show({hidden:true,answer:'',buttons:['확인'],
     message:`${notice}비즈메카 메일의 POP3/IMAP 전용 비밀번호를 입력하세요.\n\n계정: ${username}`},signal);
-  if (!password || password.length>256 || /[\0\r\n]/.test(password)) throw new MailError('PASSWORD_REJECTED');
+  if (!password || [...password].length>256 || /[\0\r\n]/.test(password)) throw new MailError('PASSWORD_REJECTED');
   return password;
 }
 

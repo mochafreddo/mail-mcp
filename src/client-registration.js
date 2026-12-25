@@ -163,7 +163,10 @@ function inspectRegistration(client, source, entry) {
       settings.searchable.toLowerCase().includes(entry.env.MAIL_MCP_REGISTRATION.toLowerCase())) {
     return {status: 'conflict', unresolved: true};
   }
-  if (settings.occupied) return {status: 'conflict'};
+  if (settings.occupied) {
+    const command = JSON.stringify(entry.command).slice(1, -1);
+    return {status: 'conflict', unresolved: settings.searchable.includes(command)};
+  }
   return {status: settings.owned ? 'owned' : 'absent', render: settings.render};
 }
 

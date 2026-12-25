@@ -10,7 +10,7 @@ stop() {
 source=$(cd "$(dirname "$0")" && pwd)
 app="$HOME/.mail-mcp/app"
 if [ "${1:-}" = remove ] && [ -x "$app/node" ]; then
-  exec "$app/node" "$app/src/setup.js" "$@"
+  exec "$app/node" "$app/src/bootstrap.js" "$@"
 fi
 
 [ "$(uname -s)" = Darwin ] || stop PLATFORM_UNSUPPORTED

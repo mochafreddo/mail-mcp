@@ -78,4 +78,34 @@ test('the server asks for the password once and only when it needs it',async t=>
     assert.equal(JSON.parse((await list()).content[0].text).error,'AUTH_FAILED');
     assert.deepEqual(await answer('changed-on-server'),[{ready:true}]);
   });
+
+  for(const password of ['  two  spaces ','"double" and \'single\'','back\\slash \\n','비밀번호 é 🙂']) {
+    await t.test('the mail server receives '+password,async()=>{
+      await imap.drop();
+      mailbox.password=password;
+      assert.equal(JSON.parse((await list()).content[0].text).error,'AUTH_FAILED');
+      assert.deepEqual(await answer(password),[{ready:true}]);
+    });
+  }
+
+  await t.test('an unusable mailbox position is not ready',async()=>{
+    await imap.drop();
+    mailbox.uidNext=0;
+    await list();
+    assert.equal(await status(),'IMAP_UNAVAILABLE');
+  });
+
+  await t.test('closing the server ends a waiting entry without a new connection',async()=>{
+    mailbox.password='changed-again';
+    await imap.drop();
+    await list();
+    const logins=imap.logins;
+    const waiting=status().catch(()=>'closed');
+    while(!dialogs.length) await sleep(5);
+    await client.close();
+    dialogs.shift().resolve('changed-again');
+    await waiting;
+    await sleep(50);
+    assert.equal(imap.logins,logins);
+  });
 });

@@ -3,16 +3,17 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {askPassword} from './dialogs.js';
 import {serveEmployee} from './employee-session.js';
 import {installPaths} from './install-paths.js';
-import {keychainPassword} from './keychain.js';
+import {keychainPassword,loginKeychain} from './keychain.js';
 import {MailError} from './mail.js';
 import {readReceipt} from './receipt.js';
 
 try {
-  const receipt=readReceipt(installPaths(homedir()).receipt);
+  const home=homedir();
+  const receipt=readReceipt(installPaths(home).receipt);
   if (!receipt) throw new MailError('SETUP_REQUIRED');
   const {username,savePassword}=receipt;
   const server=await serveEmployee(receipt,new StdioServerTransport(),{
-    savedPassword:async()=>savePassword?keychainPassword().read():null,
+    savedPassword:async()=>savePassword?keychainPassword(loginKeychain(home)).read():null,
     askPassword:signal=>askPassword({username,signal})
   });
   process.stdin.once('end',()=>server.close());
