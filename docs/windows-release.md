@@ -1,5 +1,7 @@
 # Build and check the Windows launcher
 
+[Setup from source](https://github.com/mochafreddo/mail-mcp/issues/12) replaces this design. The page stays until that issue removes the launcher.
+
 Keep the Windows release on hold. A signed launcher and a per-user credential do not demonstrate application-exclusive access. [Microsoft documents that CredRead uses the caller's logon session](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credreadw). Another desktop process running as the employee can read, replace, or delete generic credentials and can use the same user's DPAPI keys. Even [Credential Locker permits desktop access across lockers](https://learn.microsoft.com/en-us/windows/apps/develop/security/credential-locker). Verify isolation against another process under the same user before advertising support.
 
 ## On-demand security service
@@ -28,13 +30,13 @@ On a clean Windows device verify first connection, startup timeout, disconnect, 
 
 ## Prepare a candidate
 
-1. Use a clean Windows x64 build machine with the MSVC x64 developer shell, the Windows SDK with C++/WinRT, and the repository's pinned Node and pnpm versions. Use a clean checkout at the release commit. Keep employee settings, mail, and credentials off the build machine.
+1. Use a clean Windows x64 build machine with the MSVC x64 developer shell, the Windows SDK with C++/WinRT, and the repository's pinned Node version. Use a clean checkout at the release commit. Keep employee settings, mail, and credentials off the build machine.
 2. Verify the Node executable against the publisher's signed checksums. Obtain the SHA-256 digest of the release signer's DER certificate through an independent trusted channel. Never take either pin from the package under test.
-3. Prepare a fresh production dependency tree using the frozen lockfile and the repository's hoisted linker. Use only production dependencies and disable installation scripts. The packager includes the contents of that tree. Review the selected modules and files before signing.
+3. Prepare a fresh production dependency tree using the lockfile. Use only production dependencies and disable installation scripts. The packager includes the contents of that tree. Review the selected modules and files before signing.
 4. Set `$out` to an unused absolute path. Run the following commands at the repository root. The build creates a version directory under `$out`. A failed build leaves the candidate for inspection. Choose a fresh output path for a retry.
 
 ```powershell
-pnpm install --prod --frozen-lockfile --ignore-scripts
+npm ci --omit=dev --ignore-scripts
 .\native\windows\build.ps1 -Out $out -NodeSha256 $nodePin -PublisherSha256 $publisherPin
 ```
 

@@ -8,7 +8,7 @@ for (const name of ['mail_fetch', 'mail_status']) {
   if (name === 'mail_status' && mode === 'missing') continue;
   server.registerTool(name, {inputSchema: {}}, async () => {
     appendFileSync(log, name + '\n');
-    return {content: [{type: 'text', text: '{}'}], isError: mode === 'failure'};
+    return {content: [{type: 'text', text: '{}'}], structuredContent: {ready: mode === 'ready'}};
   });
 }
 await server.connect(new StdioServerTransport());

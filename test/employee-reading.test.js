@@ -7,7 +7,7 @@ import {serveEmployee} from '../src/employee-session.js';
 import {loopbackImap} from './fixtures/loopback-imap.mjs';
 
 const username='test@example.invalid';
-const profile={username,uidValidity:'777',startBoundary:{date:null,timeZone:'UTC',utc:null}};
+const receipt={username,uidValidity:'777',startBoundary:{date:null,timeZone:'UTC',utc:null}};
 const window={uidValidity:'777',afterUid:0,upperUid:9};
 
 test('employee MCP keeps reading after a failure',async t=>{
@@ -16,7 +16,8 @@ test('employee MCP keeps reading after a failure',async t=>{
   delete process.env.MAIL_MCP_CONFIG;
   const [near,far]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:'synthetic',version:'1'});
-  const server=await serveEmployee({username,password:mailbox.password,profile},far,imap.connect);
+  let asked=0;
+  const server=await serveEmployee(receipt,far,{savedPassword:async()=>null,askPassword:async()=>{asked++;return 'synthetic-only';},connect:imap.connect});
   t.after(async()=>{await client.close();await server.close();});
   await client.connect(near);
   const call=async(name,input)=>{
@@ -114,9 +115,7 @@ test('employee MCP keeps reading after a failure',async t=>{
     mailbox.password='changed-on-server';
     const before=imap.logins;
     assert.equal((await list()).error,'AUTH_FAILED');
-    mailbox.password='synthetic-only';
-    assert.equal((await list()).error,'AUTH_FAILED');
-    assert.equal((await fetch(1)).error,'AUTH_FAILED');
     assert.equal(imap.logins,before+1);
+    assert.equal(asked,1);
   });
 });
