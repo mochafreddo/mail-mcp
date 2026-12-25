@@ -1,65 +1,49 @@
-# Agent-assisted employee setup
+# Employee setup
 
-Approved design for [issue #8](https://github.com/mochafreddo/mail-mcp/issues/8). Platform and client support require verification before release.
+This page describes how setup from source works and where its protection ends. [Issue #8](https://github.com/mochafreddo/mail-mcp/issues/8) holds the scope and the reasons. Agents follow [agent setup](agent-setup.md) for the steps. macOS setup is implemented but not yet verified on a clean Mac. [Issue #12](https://github.com/mochafreddo/mail-mcp/issues/12) adds Windows.
 
-## Confirmed scope
+## What setup installs
 
-An employee without development experience gives an agent the repository location and asks for help installing Mail MCP. The agent follows the repository instructions, runs the installer, connects the selected client and checks that the employee can use it. The employee authenticates and grants permissions directly. Installation, activation and successful use are distinct outcomes.
+Setup needs no administrator rights, compiler, signed installer or existing Node.js. It uses one directory per user.
 
-Each employee runs Mail MCP locally on Windows or macOS against their own mailbox. This keeps credentials on the employee's device and avoids operating a central service with access to multiple mailboxes. It requires supporting installation and updates on each device.
+| Path | Content |
+| --- | --- |
+| `~/.mail-mcp/app` | Node.js, the server source and its production dependencies |
+| `~/.mail-mcp/receipt.json` | Address, mailbox generation, receipt boundary, saving choice and client registrations. Never the password. |
+| Login Keychain, service `io.github.mochafreddo.mail-mcp` | The password, only if the user chose to save it |
+| Settings of each chosen client | One `mail-mcp` entry |
 
-Use one setup procedure with client-specific registration. Initial integration candidates are Claude Code, Codex, Cursor and Claude Desktop. Verify setup capabilities separately from the ability to use an already registered server.
+1. [`setup.sh`](../setup.sh) downloads the Node.js archive named in [`node.sha256`](../node.sha256) and refuses it when the SHA-256 differs.
+2. [`bootstrap.js`](../src/bootstrap.js) builds a new copy beside the installed one and installs the versions in `package-lock.json` with install scripts off. npm ignores personal npm settings and refuses a package that does not match the lockfile. The new copy then replaces the installed one. A failure before that leaves the installed copy in place.
+3. [`setup.js`](../src/setup.js) asks for the choices in system dialogs, signs in once, deletes the saved password if the user chose not to save it and removes the registrations of clients that are no longer chosen. It then writes the receipt, checks that the installed server starts and registers the chosen clients.
 
-Employees can ask for lists, searches and message text in natural language. The agent can draft a reply without sending it. Reading mail does not require enabling the monitor. Notifications are optional.
+Only one setup or removal runs at a time. Running setup again is the way to update, repair, change the password or change the saving choice. It keeps the account, the clients and the receipt boundary unless the command names other clients or another start date. To use another account, remove Mail MCP first. A bad update is fixed by installing the earlier commit.
 
-The repository is public. Employees can read setup instructions without a GitHub account. The agent helps report installation and usage problems as issues. A support report is separate from mail notifications. Issues in this repository are public.
+## Password
+
+The user enters the dedicated POP3/IMAP password in a dialog. Setup accepts 1 to 256 characters without line breaks. It passes the password to macOS tools through standard input, so it does not appear in process arguments.
+
+- **Not saved (default).** Each server process asks once, on the first mail call, and keeps the password in memory until it exits. Calls that arrive meanwhile share the same dialog.
+- **Saved.** The server reads the password from the login Keychain. Choosing not to save on a later run deletes it.
+
+A mail call waits 25 seconds for an open dialog and then returns `PASSWORD_PENDING`. The dialog stays open, and the next call uses the answer. This wait does not count toward the 30-second read limit. Cancelling returns `USER_CANCELLED`. After the mail server rejects a password, the server forgets it, and the next call asks again.
+
+## Protection limit
+
+The boundary is the OS user account. A program or an agent with shell access that runs as the same user can read a saved password, read server memory or change the installed code. That includes an agent misled by text in a mail. Bizmeka uses the same password for sending mail, so assume that a stolen password can also send mail. Setup states this before the first password dialog and recommends a long password used nowhere else and the provider's country restriction.
+
+Mail returned to a client can reach its AI provider. Setup states this with the chosen clients and the start date.
 
 ## Bizmeka EZ prerequisites
 
-The [provider's mail manual](https://ezportal.bizmeka.com/help/ko/gw-docs/PRO_000178.html) describes the separate POP3/IMAP password in section 1.16 and country restrictions in section 1.11. Employees need IMAP access, their full email address and the POP3/IMAP password. Employees who already use a mail client may have configured this password. Changing it can require updating other clients. The webmail password is not the credential to enter.
+The [provider's mail manual](https://ezportal.bizmeka.com/help/ko/gw-docs/PRO_000178.html) describes the separate POP3/IMAP password in section 1.16 and country restrictions in section 1.11. Users need IMAP access, their full email address and that password. Changing it can require updating other mail clients. The webmail password is not the credential to enter.
 
-## Distribution and setup
+## Reading
 
-The public release targets any Bizmeka EZ user. Keep organization-specific domains and settings out of the distribution. Maintainers publish verified Windows and macOS binaries. The agent verifies the selected release before installation. Employees need neither a GitHub account nor a development toolchain to install it.
+Setup offers all INBOX history by default, one year, three months or a start date. A relative period is resolved once, shown as a date with its time zone and then stays fixed. The server refuses a changed mailbox generation until the user runs setup again and accepts it.
 
-The agent identifies the platform and guides the employee through the prerequisites using an illustrated Korean guide. The employee enters the full address and dedicated password in the local installer's secure interface. The installer discovers mailbox metadata and chooses local paths. The agent registers the server, checks the connection and explains how to use it.
+List, search and fetch are read-only. Each retrieval is bounded, and partial coverage is reported.
 
-Verify release signatures and integrity before execution. Store the dedicated password in macOS Keychain or Windows Credential Manager. Bind access to the approved account and verified application. Reject tampered code or settings before reading credentials. A shared binary replaces account-specific builds, so the release must demonstrate these protections on each platform. Never expose the password to the agent.
+## Removal
 
-Detect installed clients and preselect the current one. Register only the user's choices. Verify automatic registration for each initial candidate before claiming support. Document manual registration for other compatible clients.
-
-Before the first connection, explain that mail returned to the selected agent may reach its AI provider. Ask the employee to check workplace policy and confirm the client and scope. Explain that the dedicated password stays on the device.
-
-Check integrity, credential access, authentication, read-only INBOX access and a metadata-only MCP call. Discover the mailbox generation without fetching individual messages. Report the last successful step. Leave subject and body retrieval to an explicit user request or an authorized automation.
-
-## Reading and notifications
-
-Offer all INBOX history by default for new accounts, with alternatives of one year, three months or a chosen start date. Resolve a relative period once at setup and show the resulting date and time zone before activation. Keep that receipt boundary fixed so earlier results remain accessible. Read on demand without downloading a mailbox in advance. Preserve existing receipt boundaries on upgrade.
-
-Support filters for sender, subject, receipt date range, read status and body keywords. Prefer verified server search capabilities and bound any message retrieval. Return a continuation that preserves unreturned matches within a page. Distinguish incomplete results from a completed search with no matches. The agent must disclose partial coverage.
-
-Keep notifications off until requested. On first activation, record the mailbox generation and current UID baseline so existing mail stays silent even when all history is readable. Resume retained delivery state when reinstalling or updating. Never silently reset a cursor or accept a changed mailbox generation.
-
-Use the selected agent's automation only when it supports scheduling and verified delivery. Let the user select the interval and destination. The agent schedules and sends, while Mail MCP owns the cursor and delivery history. An uncertain delivery must not trigger an automatic resend. Clients without suitable automation retain on-demand access. Mail MCP runs no scheduler or always-on daemon. The Windows-only [on-demand security service](windows-release.md#on-demand-security-service) requires administrator approval at installation, starts for a local connection and stops after the last connection closes. Support remains blocked until Windows isolation tests pass.
-
-## Maintenance
-
-The agent assists with repair and credential changes. Announce available updates and changes, then wait for consent. Preserve configuration and delivery history across updates and restore the previous working version if verification fails.
-
-Offer complete removal by default and a choice to retain settings and history for reinstallation. Preview the exact items and obtain confirmation before deletion. Remove only Mail MCP's own registrations, files and dedicated credentials. Never delete server mail or credentials shared with other applications.
-
-## Support reports
-
-The agent checks for sensitive information and security issues before any public lookup. For ordinary installation and usage failures, it searches for duplicates using safe fields. Point to existing issues when applicable. For a new issue, show the exact proposed public report and obtain approval before posting. If posting is unavailable, provide the sanitized draft. Route security vulnerabilities and sensitive incidents privately.
-
-Allow only OS and architecture, application version, agent type, failed step, standard error code and sanitized reproduction steps. Exclude names, email addresses, credentials, message data, internal hosts, local paths, raw logs, configuration files, conversations and screenshots.
-
-Use GitHub private vulnerability reporting for security flaws. Direct sensitive employee-specific cases to internal support. Never fall back to a public issue when a private channel is unavailable.
-
-## Acceptance checks
-
-Exercise the installer and maintenance commands on each target OS, including interrupted setup, repeat installation, tamper rejection before credential access, rollback and selective removal. Verify client registration without overwriting unrelated settings. Check the installation probe against a test mailbox that records every request.
-
-Through MCP list, search and fetch, test a fixed date across a month change, messages on both sides of the boundary, more than five matches in one UID window, multiple windows, interrupted searches and preservation of read status. Verify provider search behavior before advertising coverage.
-
-Exercise notification activation, restart and ambiguous delivery through the monitor and scheduler. Check diagnostic output, duplicate searches and proposed reports with synthetic sensitive values. Verify that no issue is sent before approval and that private cases never reach public search or submission.
+After confirmation, the remove command deletes the saved password, the registrations setup made, the receipt and the installed copy. It leaves other client settings and the mail on the server unchanged. If a registration was edited, removal deletes the saved password, keeps the receipt and the installed copy, and names the client. Fix that entry and run the command again.

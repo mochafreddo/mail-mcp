@@ -2,25 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
-import {prepareProfile, serveEmployee} from '../src/employee-session.js';
+import {serveEmployee} from '../src/employee-session.js';
 import {syntheticInbox} from './fixtures/catchup-imap.mjs';
 
-const scope={date:null,timeZone:'UTC',utc:null};
-const profile={username:'test@example.invalid',uidValidity:'777',startBoundary:scope};
-const credentials={username:profile.username,password:'synthetic-only',profile};
-const setup=['--setup',Buffer.from(JSON.stringify(scope)).toString('base64url')];
-const discover=async read=>{
-  assert.deepEqual(await read(),{user:credentials.username,pass:credentials.password});
-  return {stage:'INBOX',uidValidity:'777',uidNext:3};
-};
-test('setup and repair only commit a verified, password-free profile',async()=>{
-  assert.deepEqual(await prepareProfile({...credentials,profile:null},setup,discover),profile);
-  assert.deepEqual(await prepareProfile(credentials,['--repair'],discover),profile);
-  await assert.rejects(prepareProfile(credentials,['--repair'],async()=>({stage:'INBOX',uidValidity:'778'})),/UIDVALIDITY_RESET_REQUIRED/);
-  await assert.rejects(prepareProfile(credentials,['--repair'],async()=>({stage:'AUTHENTICATION',error:'AUTH_FAILED'})),/AUTH_FAILED/);
-  await assert.rejects(prepareProfile({...credentials,profile:null},['--repair'],discover),/PROFILE_REQUIRED/);
-  await assert.rejects(prepareProfile(credentials,setup,discover),/ALREADY_CONFIGURED/);
-});
+const receipt={username:'test@example.invalid',uidValidity:'777',startBoundary:{date:null,timeZone:'UTC',utc:null}};
 
 test('employee MCP checks metadata before an explicit list and read',async t=>{
   const message='금요일 회의가 오후 2시에서 3시로 변경됐습니다. 참석 가능 여부를 목요일까지 알려 주세요.';
@@ -32,20 +17,20 @@ test('employee MCP checks metadata before an explicit list and read',async t=>{
       return target[key];
     }
   }),evidence)),diagnostics:()=>inbox.diagnostics(),close:()=>inbox.close()};
-  const connect=()=>connection;
+  const options={connect:()=>connection,savedPassword:async()=>null,askPassword:async()=>'synthetic-only'};
   const [a,b]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:'synthetic',version:'1'});
   process.env.MAIL_MCP_CONFIG='forbidden';
-  await assert.rejects(serveEmployee(credentials,b,connect),/CONFIG_REJECTED/);
+  await assert.rejects(serveEmployee(receipt,b,options),/CONFIG_REJECTED/);
   delete process.env.MAIL_MCP_CONFIG;
-  const server=await serveEmployee(credentials,b,connect);
+  const server=await serveEmployee(receipt,b,options);
   t.after(async()=>{await client.close();await server.close();});
   await client.connect(a);
   assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name).sort(),['mail_fetch','mail_list','mail_search','mail_status']);
   const call=(name,args)=>client.callTool({name,arguments:args});
   const status=await call('mail_status',{});
   assert.equal(status.structuredContent.ready,true);
-  assert.equal(JSON.stringify(status).includes(credentials.username),false);
+  assert.equal(JSON.stringify(status).includes(receipt.username),false);
   assert.deepEqual(operations,[]);
   const window={uidValidity:'777',afterUid:0,upperUid:2};
   const list=await call('mail_list',{account:'primary',cursor:window});

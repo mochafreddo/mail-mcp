@@ -1,6 +1,6 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
-import { mkdir,rename,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open,rm } from 'node:fs/promises';
-import { constants,existsSync,readFileSync,realpathSync } from 'node:fs';
+import { mkdir,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open,rm } from 'node:fs/promises';
+import { constants,existsSync,readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -19,17 +19,15 @@ function installedClosure(project,names){const found=new Set();const manifest=k=
  for(const n of names)visit(resolve('',n));
  return [...found].sort();}
 function assertLockedProduction(project,packages){
- // pnpm run prepends node_modules/.bin; a dependency's bin must not stand in for pnpm.
- // The child runs in project, so a relative entry would resolve there: keep absolute entries outside the project only.
- const root=realpathSync(project);const inside=d=>{try{const r=realpathSync(d);return r===root||r.startsWith(root+path.sep);}catch{return false;}};
- const PATH=(process.env.PATH||'').split(path.delimiter).filter(d=>path.isAbsolute(d)&&!inside(d)).join(path.delimiter);
- const listed=spawnSync('pnpm',['ls','--prod','--depth','Infinity','--parseable'],{cwd:project,encoding:'utf8',env:{...process.env,PATH}});if(listed.status!==0)throw Error('LOCK_LIST_FAILED');
- const production=new Set(listed.stdout.split('\n').map(l=>path.relative(project,l)));for(const k of packages)if(!production.has(k))throw Error('DEV_PACKAGE_REJECTED');
+ const {packages:locked}=JSON.parse(readFileSync(project+'/package-lock.json','utf8'));
+ for(const k of packages){
+  if(!locked[k]||locked[k].dev||locked[k].devOptional)throw Error('DEV_PACKAGE_REJECTED');
+  if(locked[k].version!==JSON.parse(readFileSync(project+'/'+k+'/package.json','utf8')).version)throw Error('DEPENDENCY_MISMATCH');
+ }
  return packages;}
 async function assertSourceClosure(root,files){
  const sourceRoot=path.resolve(root);
  const declared=new Set(files.map(n=>path.resolve(sourceRoot,n)));
- if(files.includes('support.js'))declared.add(path.resolve(sourceRoot,'../package.json'));
  const checkedDirectories=new Set();
  for(const name of files){
   let directory=sourceRoot;
@@ -93,17 +91,6 @@ async function payload(project,target,files,names,sourceProject=project){
  await copyFile(await realpath(process.execPath),target+'/node');await chmod(target+'/node',0o500);
  await assertSourceClosure(target+'/src',files);
 }
-export async function buildEmployee(project,target){
- const files=[...BACKEND_FILES.filter(n=>n!=='backend-index.js'),
-  'typed/employee-notifications.ts',...WORKFLOW_FILES.filter(n=>n.endsWith('.ts')&&!BACKEND_FILES.includes(n)),
-  'employee.js','employee-channel.js','employee-session.js','typed/discover-inbox.ts',
-  'receipt-boundary.js','client-registration.js','support.js','setup.js','installation.js'];
- return withBuildOutput(target,async output=>{
-  await payload(project,output+'/app',files,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text']);
-  await rename(output+'/app/node',output+(process.platform==='win32'?'/node.exe':'/node'));
-  return {files:await fingerprints(output)};
- });
-}
 async function writeBackend(project,target){
  const config=validateRuntimeConfig(JSON.parse(await readFile(process.env.MAIL_MCP_BUILD_CONFIG || project+'/config/example.json','utf8')));
  await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text']);
@@ -158,7 +145,7 @@ export async function buildWorkflow(project,target,{sourceProject=project}={}){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const project=process.cwd(),mode=process.argv[2];
- const builders=new Map([['backend',buildBackend],['workflow',buildWorkflow],['employee',buildEmployee]]);
+ const builders=new Map([['backend',buildBackend],['workflow',buildWorkflow]]);
  const build=builders.get(mode);
  if(!build||process.argv.length!==3)throw Error('BUILD_ARGUMENT_REJECTED');
  const target=project+'/split-stage/'+mode+'-'+SPLIT_VERSION;

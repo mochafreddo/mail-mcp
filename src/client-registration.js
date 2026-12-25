@@ -5,8 +5,6 @@ import {
 import {createHash} from 'node:crypto';
 import {dirname, isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {Client} from '@modelcontextprotocol/sdk/client/index.js';
-import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 
 function locations({platform, home, binDirs = [], appDirs = [], appData, localAppData}) {
   if (!['darwin', 'win32'].includes(platform) || !isAbsolute(home)) throw Error('INVALID_LOCATION');
@@ -45,10 +43,8 @@ function executable(file) {
 }
 
 export function detectClients(options) {
-  return Object.entries(locations(options)).map(([client, {file, binaries}]) => {
-    const detected = binaries.some(executable);
-    return {client, file, detected, suggested: detected && client === options.current};
-  });
+  return Object.entries(locations(options)).map(([client, {file, binaries}]) =>
+    ({client, file, detected: binaries.some(executable)}));
 }
 
 function serverEntry({command, args = []}, registrationId) {
@@ -75,9 +71,10 @@ function jsonSettings(source, entry) {
   if (Object.hasOwn(config, 'mcpServers') && !isObject(config.mcpServers)) return 'invalid';
   const servers = config.mcpServers ??= {};
   const owned = Object.hasOwn(servers, 'mail-mcp') && isDeepStrictEqual(servers['mail-mcp'], entry);
+  const startsEntry = !owned && servers['mail-mcp']?.command === entry.command;
   if (owned) servers['mail-mcp'] = undefined;
   return {
-    owned, occupied: !owned && Object.hasOwn(servers, 'mail-mcp'), searchable: JSON.stringify(config),
+    owned, startsEntry, occupied: !owned && Object.hasOwn(servers, 'mail-mcp'), searchable: JSON.stringify(config),
     render(next) {
       if (next) servers['mail-mcp'] = next;
       return JSON.stringify(config, null, 2) + '\n';
@@ -100,6 +97,11 @@ function decodeAscii(rest) {
       (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+function tomlString(text) {
+  if (text.startsWith("'")) return text.slice(1, -1);
+  return JSON.parse(text.replace(/\\U0000/g, '\\u').replace(/\\x/g, '\\u00'));
+}
+
 function inlineEnv(text) {
   const table = /^env\s*=\s*\{(.*)\}\s*(?:#.*)?$/.exec(text);
   if (!table) return false;
@@ -113,7 +115,7 @@ function inlineEnv(text) {
     const name = key.startsWith('"') ? JSON.parse(key) : key.replace(/^'|'$/g, '');
     if (keys.has(name)) return false;
     keys.add(name);
-    if (value.startsWith('"')) JSON.parse(value.replace(/\\U0000/g, '\\u').replace(/\\x/g, '\\u00'));
+    tomlString(value);
   }
   return true;
 }
@@ -126,17 +128,19 @@ function codexSettings(source = '', entry) {
   const prefix = source.slice(0, index);
   const separator = prefix && suffix && !prefix.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
   const rest = owned ? prefix + separator + suffix : source;
-  let occupied = false;
+  let occupied = false, inEntry = false, startsEntry = false;
   for (const line of rest.split(/\r?\n/)) {
     const text = line.trim();
     if (!text || text.startsWith('#')) continue;
     if (/^\[[\w-]+(?:\.[\w-]+)*\]\s*(?:#.*)?$/.test(text)) {
+      inEntry = /^\[mcp_servers\.mail-mcp\]/.test(text);
       if (/^\[mcp_servers\.mail-mcp[.\]]/.test(text)) occupied = true;
       continue;
     }
     if (/^mcp_servers\b/.test(text)) return 'invalid';
     const project = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*')\]\s*(?:#.*)?$/.exec(text);
     if (project) {
+      inEntry = false;
       if (project[1].startsWith('"')) JSON.parse(project[1]);
       continue;
     }
@@ -148,10 +152,12 @@ function codexSettings(source = '', entry) {
       if (!args.every(arg => typeof arg === 'string')) return 'invalid';
       continue;
     }
+    const command = inEntry && /^command\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/.exec(text);
+    if (command && tomlString(command[1]) === entry.command) startsEntry = true;
     if (!/^[\w-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|-?\d+)\s*(?:#.*)?$/.test(text)) return 'invalid';
   }
   return {
-    owned, occupied,
+    owned, startsEntry, occupied,
     searchable: decodeAscii(rest),
     render(next) {
       if (!next) return rest;
@@ -167,7 +173,7 @@ function inspectRegistration(client, source, entry) {
       settings.searchable.toLowerCase().includes(entry.env.MAIL_MCP_REGISTRATION.toLowerCase())) {
     return {status: 'conflict', unresolved: true};
   }
-  if (settings.occupied) return {status: 'conflict'};
+  if (settings.occupied) return {status: 'conflict', unresolved: settings.startsEntry};
   return {status: settings.owned ? 'owned' : 'absent', render: settings.render};
 }
 
@@ -251,24 +257,12 @@ function publish(file, directory, id, before, text) {
   return read(file) === text;
 }
 
-export function recoverRegistration(options) {
-  if (options.confirmed !== true) return false;
-  const {file} = locations(options)[options.client];
-  serverEntry(options.verifiedServer, options.registrationId);
-  return recover(file, file + '.mail-mcp', options.registrationId);
-}
-
 export function previewRemoval(options) {
   try {
     const {client} = options;
     const {file} = locations(options)[client];
     checkDirectory(file);
-    const directory = file + '.mail-mcp';
-    if (lstatSync(directory, {throwIfNoEntry: false})) {
-      const names = lstatSync(directory).isDirectory() ? readdirSync(directory) : undefined;
-      const pending = names && (!names.length || names.some(name => name.startsWith(options.registrationId + '.')));
-      return {status: 'invalid', pending};
-    }
+    if (lstatSync(file + '.mail-mcp', {throwIfNoEntry: false})) return {status: 'invalid'};
     const entry = serverEntry(options.verifiedServer, options.registrationId);
     const {status, unresolved} = inspectRegistration(client, read(file), entry);
     if (unresolved) return {status, unresolved};
@@ -281,46 +275,26 @@ export function previewRemoval(options) {
 export function changeRegistration(options) {
   const {client, action, confirmed} = options;
   if (confirmed !== true) return 'cancelled';
-  if (!['register', 'replace', 'remove'].includes(action)) return 'invalid';
+  if (!['register', 'remove'].includes(action)) return 'invalid';
   try {
     const clients = locations(options);
     if (!Object.hasOwn(clients, client)) return 'invalid';
     const {file, binaries} = clients[client];
     const remove = action === 'remove';
     const entry = serverEntry(options.verifiedServer, options.registrationId);
-    const replacement = action === 'replace' ? serverEntry(options.replacement, options.registrationId) : entry;
-    if (!remove && ((!options.rollback && !binaries.some(executable)) || !executable(replacement.command))) return 'unavailable';
+    if (!remove && (!binaries.some(executable) || !executable(entry.command))) return 'unavailable';
     const directory = file + '.mail-mcp';
     if (!recover(file, directory, options.registrationId)) return 'conflict';
     const before = read(file);
     const {status, render} = inspectRegistration(client, before, entry);
     if (status === 'invalid' || status === 'conflict') return status;
-    if (status === 'owned' && action === 'register') return 'registered';
-    if (status === 'absent' && action !== 'register') return 'absent';
-    const text = render(remove ? null : replacement);
+    if (status === 'owned' && !remove) return 'registered';
+    if (status === 'absent' && remove) return 'absent';
+    const text = render(remove ? null : entry);
     if (!publish(file, directory, options.registrationId, before, text)) return 'conflict';
     return remove ? 'removed' : 'registered';
   } catch (error) {
     if (error.message === 'UNRESOLVED_SAVE') return 'conflict';
     return 'invalid';
-  }
-}
-
-export async function probeRegistration(options) {
-  if (options.confirmed !== true) return 'cancelled';
-  const client = new Client({name: 'mail-setup', version: '1'});
-  try {
-    const entry = serverEntry(options.verifiedServer, options.registrationId);
-    if (previewRemoval(options).status !== 'owned') return 'conflict';
-    const transport = new StdioClientTransport({...entry, stderr: 'ignore'});
-    await client.connect(transport, {timeout: 5000});
-    const {tools} = await client.listTools({}, {timeout: 5000});
-    if (!tools.some(tool => tool.name === 'mail_status')) return 'missing';
-    const result = await client.callTool({name: 'mail_status', arguments: {}}, undefined, {timeout: 5000});
-    return result.isError ? 'failed' : 'responded';
-  } catch {
-    return 'failed';
-  } finally {
-    await client.close();
   }
 }

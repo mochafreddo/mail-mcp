@@ -5,10 +5,8 @@ import {syncBuiltinESMExports} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {changeRegistration, detectClients, previewRemoval, probeRegistration} from '../src/client-registration.js';
+import {changeRegistration, detectClients, previewRemoval} from '../src/client-registration.js';
 
-const fixture = fileURLToPath(new URL('./client-registration-server.mjs', import.meta.url));
 const cases = [
   ['codex', 'codex', '.codex/config.toml'],
   ['claude-code', 'claude', '.claude.json'],
@@ -17,30 +15,29 @@ const cases = [
     'AppData/Local/AnthropicClaude/Claude.exe', 'AppData/Roaming/Claude/claude_desktop_config.json'],
 ];
 
-function setup(t, platform, client, binary, config, mode = 'ok') {
+function setup(t, platform, client, binary, config) {
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'mail setup '));
   t.after(() => rmSync(home, {recursive: true, force: true}));
-  const log = join(home, 'calls');
   const file = join(home, config);
   const bin = join(home, binary + (platform === 'win32' ? '.exe' : ''));
   mkdirSync(dirname(bin), {recursive: true});
   writeFileSync(bin, '', {mode: 0o700});
   const options = {
-    platform, home, binDirs: [home], appDirs: [home], client, current: client,
-    verifiedServer: {command: process.execPath, args: [fixture, log, mode]},
+    platform, home, binDirs: [home], appDirs: [home], client,
+    verifiedServer: {command: process.execPath, args: ['server.js']},
     registrationId: 'c7a58fc3-c74b-4115-82d4-89141d591068', action: 'register', confirmed: true,
   };
-  return {options, file, bin, log};
+  return {options, file, bin};
 }
 
 for (const platform of ['darwin', 'win32']) {
   for (const [client, binary, config, winBinary, winConfig] of cases) {
-    test(`simulated ${platform} ${client} confirmation, stdio discovery and owned removal`, async t => {
+    test(`simulated ${platform} ${client} confirmation and owned removal`, t => {
       const win = platform === 'win32';
-      const {options, file, bin, log} = setup(t, platform, client,
+      const {options, file, bin} = setup(t, platform, client,
         win && winBinary ? winBinary.slice(0, -4) : binary, win && winConfig ? winConfig : config);
       const clients = detectClients(options);
-      assert.deepEqual(clients.filter(c => c.suggested), [{client, file, detected: true, suggested: true}]);
+      assert.deepEqual(clients.filter(c => c.detected), [{client, file, detected: true}]);
       assert.equal(changeRegistration({...options, confirmed: false}), 'cancelled');
       assert.equal(existsSync(file), false);
       const codex = client === 'codex';
@@ -61,8 +58,6 @@ for (const platform of ['darwin', 'win32']) {
       }
       assert.equal(changeRegistration(options), 'registered');
       assert.equal(readFileSync(file, 'utf8'), registered);
-      assert.equal(await probeRegistration(options), 'responded');
-      assert.equal(readFileSync(log, 'utf8'), 'mail_status\n');
       assert.deepEqual(previewRemoval(options), {client, file, status: 'owned'});
       const removal = {...options, action: 'remove'};
       assert.equal(changeRegistration({...removal, confirmed: undefined}), 'cancelled');
@@ -82,19 +77,8 @@ for (const platform of ['darwin', 'win32']) {
   }
 }
 
-for (const [mode, expected] of [['missing', 'missing'], ['failure', 'failed']]) {
-  test('probe handles ' + mode, async t => {
-    const {options, log} = setup(t, 'darwin', ...cases[1], mode);
-    assert.equal(changeRegistration(options), 'registered');
-    assert.equal(await probeRegistration({...options, confirmed: false}), 'cancelled');
-    assert.equal(await probeRegistration(options), expected);
-    if (mode === 'missing') assert.equal(existsSync(log), false);
-    else assert.equal(readFileSync(log, 'utf8'), 'mail_status\n');
-  });
-}
-
-test('rejects corrupted, ambiguous, linked and manually edited settings', async t => {
-  const {options, file, log} = setup(t, 'darwin', ...cases[1]);
+test('rejects corrupted, ambiguous, linked and manually edited settings', t => {
+  const {options, file} = setup(t, 'darwin', ...cases[1]);
   for (const data of ['{', '[]', '{"mcpServers":null}', '{"x":1,"x":2}', '{"mcpServers":{"mail-mcp":{}}}']) {
     writeFileSync(file, data);
     assert.equal(changeRegistration(options), data.includes('mail-mcp') ? 'conflict' : 'invalid');
@@ -105,14 +89,13 @@ test('rejects corrupted, ambiguous, linked and manually edited settings', async 
   const config = JSON.parse(readFileSync(file));
   config.mcpServers['mail-mcp'].args.push('foreign');
   writeFileSync(file, JSON.stringify(config));
-  assert.equal(await probeRegistration(options), 'conflict');
-  assert.equal(existsSync(log), false);
   assert.equal(changeRegistration({...options, action: 'remove'}), 'conflict');
   assert.deepEqual(JSON.parse(readFileSync(file)), config);
   rmSync(file);
-  symlinkSync(log, file);
+  const target = join(options.home, 'target');
+  symlinkSync(target, file);
   assert.equal(changeRegistration(options), 'invalid');
-  assert.equal(existsSync(log), false);
+  assert.equal(existsSync(target), false);
 });
 
 test('Codex refuses ambiguous tables and keeps a modified block', t => {
@@ -131,40 +114,7 @@ test('Codex refuses ambiguous tables and keeps a modified block', t => {
   }
 });
 
-for (const client of cases.slice(0, 2)) {
-  test(client[0] + ' replaces only the original receipt, even after the old executable disappears', t => {
-    const {options, file, bin} = setup(t, 'darwin', ...client);
-    const old = join(options.home, 'old');
-    writeFileSync(old, '', {mode: 0o700});
-    const original = {...options, verifiedServer: {command: old, args: ['old']}};
-    const replace = {...original, action: 'replace', replacement: options.verifiedServer};
-    assert.equal(changeRegistration(replace), 'absent');
-    assert.equal(existsSync(file), false);
-    assert.equal(changeRegistration(original), 'registered');
-    const before = readFileSync(file);
-    rmSync(old);
-    assert.equal(changeRegistration({...replace, confirmed: false}), 'cancelled');
-    assert.equal(changeRegistration({...replace, replacement: {command: old}}), 'unavailable');
-    assert.equal(changeRegistration({...replace, replacement: undefined}), 'invalid');
-    assert.equal(changeRegistration({...replace, registrationId: '11111111-1111-4111-8111-111111111111'}), 'conflict');
-    assert.deepEqual(readFileSync(file), before);
-    assert.equal(changeRegistration(replace), 'registered');
-    assert.equal(previewRemoval(options).status, 'owned');
-    assert.equal(previewRemoval(original).status, 'conflict');
-    const after = readFileSync(file);
-    assert.equal(changeRegistration(replace), 'conflict');
-    rmSync(bin);
-    assert.equal(changeRegistration({...options, action: 'replace', replacement: {command: process.execPath}}), 'unavailable');
-    assert.deepEqual(readFileSync(file), after);
-    assert.equal(changeRegistration({...options, action: 'remove'}), 'removed');
-    assert.equal(changeRegistration({...options, action: 'replace', replacement: {command: process.execPath}}), 'unavailable');
-    writeFileSync(bin, '', {mode: 0o700});
-    assert.equal(changeRegistration(replace), 'absent');
-    assert.equal(previewRemoval(options).status, 'absent');
-  });
-}
-
-test('Codex preserves quoted project paths and inline environment tables across retarget and removal', t => {
+test('Codex preserves quoted project paths and inline environment tables across registration and removal', t => {
   const {options, file} = setup(t, 'darwin', ...cases[0]);
   mkdirSync(dirname(file));
   const before = String.raw`[projects."/Users/one/a.b #1"] # work
@@ -176,9 +126,7 @@ env = { A = "a,b } #", B = 'two', "THIRD" = "three" } # keep
 `;
   writeFileSync(file, before);
   assert.equal(changeRegistration(options), 'registered');
-  const replacement = {command: process.execPath, args: ['updated']};
-  assert.equal(changeRegistration({...options, action: 'replace', replacement}), 'registered');
-  assert.equal(changeRegistration({...options, action: 'remove', verifiedServer: replacement}), 'removed');
+  assert.equal(changeRegistration({...options, action: 'remove'}), 'removed');
   assert.equal(readFileSync(file, 'utf8'), before);
   for (const extra of ['[mcp_servers."mail-mcp"]', '[projects."unterminated]', 'env = { X = "open"', 'env = { X = "a", X = "b" }']) {
     writeFileSync(file, before + extra);
@@ -199,7 +147,7 @@ function intercept(method, callback, run) {
   }
 }
 
-for (const action of ['register', 'replace', 'remove']) {
+for (const action of ['register', 'remove']) {
   test(action + ' preserves a concurrent save at the final rename', t => {
     const {options, file} = setup(t, 'darwin', ...cases[1]);
     writeFileSync(file, '{}');
@@ -212,7 +160,7 @@ for (const action of ['register', 'replace', 'remove']) {
         writeFileSync(file, saved);
       }
       return rename(from, to);
-    }, () => changeRegistration({...options, action, replacement: {command: process.execPath}}));
+    }, () => changeRegistration({...options, action}));
     assert.equal(injected, true);
     assert.equal(readFileSync(file, 'utf8'), saved);
     assert.equal(result, 'conflict');
@@ -247,9 +195,6 @@ for (const phase of ['claim', 'publish']) {
   test('retry after process exit at ' + phase + ' preserves unrelated settings and one registration', t => {
     const {options, file} = setup(t, 'darwin', ...cases[1]);
     writeFileSync(file, '{"other":{"keep":true}}');
-    assert.equal(changeRegistration(options), 'registered');
-    const replacement = {command: process.execPath, args: ['updated']};
-    const request = {...options, action: 'replace', replacement};
     const worker = `
       import fs from 'node:fs';
       import {syncBuiltinESMExports} from 'node:module';
@@ -264,14 +209,14 @@ for (const phase of ['claim', 'publish']) {
       syncBuiltinESMExports();
       changeRegistration(JSON.parse(input));
     `;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', worker, phase, file, JSON.stringify(request)],
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', worker, phase, file, JSON.stringify(options)],
       {cwd: new URL('../', import.meta.url), timeout: 10000});
     assert.equal(child.status, 23);
     assert.equal(previewRemoval(options).status, 'invalid');
-    assert.equal(changeRegistration({...request, confirmed: false}), 'cancelled');
-    assert.equal(changeRegistration({...request, registrationId: '11111111-1111-4111-8111-111111111111'}), 'conflict');
-    assert.equal(changeRegistration(request), phase === 'claim' ? 'registered' : 'conflict');
-    assert.equal(previewRemoval({...options, verifiedServer: replacement}).status, 'owned');
+    assert.equal(changeRegistration({...options, confirmed: false}), 'cancelled');
+    assert.equal(changeRegistration({...options, registrationId: '11111111-1111-4111-8111-111111111111'}), 'conflict');
+    assert.equal(changeRegistration(options), 'registered');
+    assert.equal(previewRemoval(options).status, 'owned');
     const config = JSON.parse(readFileSync(file));
     assert.deepEqual(config.other, {keep: true});
     assert.deepEqual(Object.keys(config.mcpServers), ['mail-mcp']);
@@ -291,27 +236,9 @@ test('an unsupported hard link leaves the original in place', t => {
   assert.deepEqual(fs.readdirSync(options.home).sort(), ['.claude.json', 'claude']);
 });
 
-test('replace does not restore the old registration over a deletion after publication', t => {
-  const {options, file} = setup(t, 'darwin', ...cases[1]);
-  assert.equal(changeRegistration(options), 'registered');
-  const request = {...options, action: 'replace', replacement: {command: process.execPath}};
-  let deleted = false;
-  const status = intercept('linkSync', (link, from, to) => {
-    link(from, to);
-    if (!deleted && to === file) {
-      rmSync(file);
-      deleted = true;
-    }
-  }, () => changeRegistration(request));
-  assert.equal(deleted, true);
-  assert.equal(status, 'conflict');
-  assert.equal(changeRegistration(request), 'absent');
-  assert.equal(existsSync(file), false);
-});
-
 for (const item of cases) {
-  test(item[0] + ' blocks every operation when an alias shares the receipt', async t => {
-    const {options, file, log} = setup(t, 'darwin', ...item);
+  test(item[0] + ' blocks every operation when an alias shares the receipt', t => {
+    const {options, file} = setup(t, 'darwin', ...item);
     assert.equal(changeRegistration(options), 'registered');
     const original = readFileSync(file, 'utf8');
     const codex = options.client === 'codex';
@@ -329,13 +256,10 @@ for (const item of cases) {
         const preview = previewRemoval(options);
         assert.equal(preview.status, 'conflict');
         assert.equal(preview.unresolved, true);
-        assert.equal(await probeRegistration(options), 'conflict');
-        for (const action of ['register', 'remove', 'replace']) {
-          const replacement = {command: process.execPath, args: ['new']};
-          assert.equal(changeRegistration({...options, action, replacement}), 'conflict');
+        for (const action of ['register', 'remove']) {
+          assert.equal(changeRegistration({...options, action}), 'conflict');
           assert.equal(readFileSync(file, 'utf8'), text);
         }
-        assert.equal(existsSync(log), false);
       }
     }
   });
@@ -359,15 +283,4 @@ test('Codex ignores non-Unicode escapes in literal text and comments', t => {
   assert.equal(changeRegistration(options), 'registered');
   assert.equal(changeRegistration({...options, action: 'remove'}), 'removed');
   assert.equal(readFileSync(file, 'utf8'), text);
-});
-
-test('JSON replacement keeps the original server order', t => {
-  const {options, file} = setup(t, 'darwin', ...cases[1]);
-  assert.equal(changeRegistration(options), 'registered');
-  const config = JSON.parse(readFileSync(file, 'utf8'));
-  config.mcpServers.other = {command: 'other'};
-  writeFileSync(file, JSON.stringify(config));
-  const replacement = {command: process.execPath, args: ['new']};
-  assert.equal(changeRegistration({...options, action: 'replace', replacement}), 'registered');
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file)).mcpServers), ['mail-mcp', 'other']);
 });

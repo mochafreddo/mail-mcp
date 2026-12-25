@@ -215,10 +215,18 @@ test('a failed split build preserves a replacement output directory',async t=>{
  }
 });
 
-test('failed package lookup leaves no target behind, so a rerun is not blocked',async()=>{
- const tmp=await mkdtemp(path.join(os.tmpdir(),'split-lookup-')),PATH=process.env.PATH;process.env.PATH='/usr/bin:/bin';
- try{await assert.rejects(buildWorkflow(process.cwd(),tmp+'/target'),{message:'LOCK_LIST_FAILED'});assert.equal(existsSync(tmp+'/target'),false);}
- finally{process.env.PATH=PATH;await rm(tmp,{recursive:true,force:true});}
+test('a build refuses development and mismatched packages and leaves no output',async()=>{
+ const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-')),target=tmp+'/target';
+ const lock=JSON.parse(await readFile('package-lock.json','utf8'));
+ try{
+  await symlink(project+'/node_modules',tmp+'/node_modules');await copyFile('package.json',tmp+'/package.json');
+  for(const [change,message] of [[{dev:true},'DEV_PACKAGE_REJECTED'],[{version:'0.0.1'},'DEPENDENCY_MISMATCH']]){
+   const packages={...lock.packages,'node_modules/zod':{...lock.packages['node_modules/zod'],...change}};
+   await writeFile(tmp+'/package-lock.json',JSON.stringify({...lock,packages}));
+   await assert.rejects(buildWorkflow(tmp,target,{sourceProject:project}),{message});
+   assert.equal(existsSync(target),false);
+  }
+ }finally{await rm(tmp,{recursive:true,force:true});}
 });
 test('undeclared workflow import leaves no output and allows a retry at the same path',async()=>{
  const project=process.cwd(),tmp=await mkdtemp(path.join(project,'.split-boundary-')),source=tmp+'/source';
@@ -244,8 +252,4 @@ test('workflow preflight refuses a symlinked source directory before creating ou
   await assert.rejects(buildWorkflow(project,target,{sourceProject:source}),{message:'BUILD_SYMLINK_REJECTED'});
   assert.equal(existsSync(target),false);
  }finally{await rm(tmp,{recursive:true,force:true});}
-});
-test('pnpm-lock.yaml stays a single YAML document so the GitHub dependency graph reads it',async()=>{
- const separators=(await readFile('pnpm-lock.yaml','utf8')).split('\n').filter(l=>/^---\s*$/.test(l)).length;
- assert.equal(separators,0,'pnpm-lock.yaml has a YAML document separator. pnpm 12 writes a second document when a project pins a pnpm version, and the GitHub dependency graph then stops reading the lockfile, so Dependabot alerts silently close. Keep the pnpm pin in mise.toml, which leaves the lockfile a single document.');
 });

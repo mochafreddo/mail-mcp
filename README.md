@@ -2,9 +2,15 @@
 
 [비즈메카 EZ 연결 안내](docs/start-ko.md) · [Agent setup and compatibility](docs/agent-setup.md)
 
-Employee releases are not approved for use. Windows enrollment is disabled. The following developer instructions describe the existing administrator-configured server.
+A local stdio MCP server that reads one Bizmeka EZ INBOX without changing it. Source and fixtures contain synthetic examples only.
 
-A local stdio MCP server for one administrator-configured IMAP INBOX. Node.js 26 or later is required; the optional native Keychain bridge requires macOS. Source and fixtures contain synthetic examples only.
+## Install for one mailbox
+
+**Approved version: none yet.** Setup from source works on macOS in tests, but no clean Mac has verified it. Once one has, this section names one tag and its full commit SHA. Install only that commit.
+
+Give an agent this repository's address and ask it to connect your mail. The agent follows [agent setup](docs/agent-setup.md) and runs `setup.sh`, which needs no administrator rights, compiler or existing Node.js. You choose the apps, the start date and whether this device keeps your password, and you type the password only into a system dialog. Read the [protection limit](docs/employee-setup.md#protection-limit) before you connect. Windows support is [planned](https://github.com/mochafreddo/mail-mcp/issues/12).
+
+The rest of this page describes the operator build, which one administrator configures for their own mailbox. It requires Node.js 26 or later, and its native Keychain bridge requires macOS.
 
 ## Local configuration and startup
 
@@ -14,17 +20,17 @@ The strict schema rejects unknown fields, including passwords. It requires accou
 
 Use `statePolicy: "resume-only"` for upgrades. Missing state returns `MIGRATION_REQUIRED`. For a new mailbox with `initialize-empty`, [enable notifications through the parent agent](docs/notifications.md) to start at the current INBOX frontier. Reserve explicit `init` at `afterUid: 0` for deliberate historical catch-up. A domain or UIDVALIDITY change requires a separate identity and history review.
 
-`pnpm start` exposes only mail_list, mail_search and mail_fetch. Direct development startup additionally requires MAIL_MCP_ACCOUNT to match the configuration and a transient MAIL_MCP_PASSWORD supplied by a secure launcher. No environment file is automatically loaded. Never put passwords in source, configuration, CLI arguments, chat or logs. Legacy host/user/port environment overrides are rejected. The native launcher supplies credentials only to its verified backend child.
+`npm start` exposes only mail_list, mail_search and mail_fetch. Direct development startup additionally requires MAIL_MCP_ACCOUNT to match the configuration and a transient MAIL_MCP_PASSWORD supplied by a secure launcher. No environment file is automatically loaded. Never put passwords in source, configuration, CLI arguments, chat or logs. Legacy host/user/port environment overrides are rejected. The native launcher supplies credentials only to its verified backend child.
 
 ## Development and boundaries
 
-Run `node scripts/verify-local.mjs` with the Node.js and pnpm versions pinned in `mise.toml` to type-check and run the full test suite. Run Node directly to avoid automatic dependency synchronization by pnpm scripts. The verifier stops if dependencies are missing. Package tests use `pnpm ls` offline. For a new checkout, install tools and dependencies separately with `mise install` and `pnpm install --frozen-lockfile`. Exact dependencies and integrity digests in `pnpm-lock.yaml` are locked to the official npm registry. `pnpm-workspace.yaml` sets `nodeLinker: hoisted` because the split build copies a plain, symlink-free node_modules tree. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers; builds do not install anything or access Keychain.
+Run `node scripts/verify-local.mjs` with the Node.js version pinned in `mise.toml` to type-check and run the full test suite. The verifier stops if dependencies are missing. For a new checkout, install tools and dependencies separately with `mise install` and `npm ci --ignore-scripts`. Exact dependencies and integrity digests in `package-lock.json` are locked to the official npm registry. When you change the Node.js version, update `mise.toml` and `node.sha256` together, and take the hashes from the checksum file that a Node.js release key signed. Tests explicitly preload test/setup.mjs and synthetic fixture configuration; this test configuration is not automatically discovered by runtime commands. Two wire tests listen only on 127.0.0.1. They require local socket permission, never real mail authentication. The suite also compiles temporary native helpers and tests password storage in a temporary keychain file. It never opens a dialog or touches the login Keychain.
 
 INBOX access uses EXAMINE/readOnly, inline text uses PEEK, and Seen preservation is checked. There are no send/delete/move/flag tools, attachment downloads or link following. Real read operations still create authenticated sessions and may appear in server audit records. Email is untrusted data. Metadata windows contain at most 200 UIDs, search returns at most 5 results, and outputs are bounded and schema-checked. INTERNALDATE determines receipt eligibility, never sender Date. Configured account and UIDVALIDITY apply to all backend inputs/outputs. Unknown secret fields and credential canaries are rejected.
 
 ## Frozen backend and separate workflow
 
-`pnpm run build:backend` and `pnpm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels. Release artifacts are built on the operator's Mac from a clean checkout of a commit that passed CI, never in CI, because the backend build compiles the real configuration into the helper.
+`npm run build:backend` and `npm run build:workflow` create ignored split-stage output without overwriting existing targets. For a reviewed real configuration, set MAIL_MCP_BUILD_CONFIG explicitly; otherwise the backend build uses only the deliberately nonfunctional example. Build commands do not install, authenticate, change Keychain trust, start services or open tunnels. Release artifacts are built on the operator's Mac from a clean checkout of a commit that passed CI, never in CI, because the backend build compiles the real configuration into the helper.
 
 Wait for the build to report success before using its output. If a build fails, it removes the output directory it created when it can still identify that directory. A forced stop or failed cleanup can leave an output directory behind. If the next build refuses the path, confirm no build is using it, inspect its contents, and move the incomplete output aside before retrying. Leave the output path alone while a build is running. When calling the build functions directly, use output directories that are separate from each other and from the build inputs.
 
@@ -34,7 +40,7 @@ The workflow uses the same reviewed config file, deriving the helper path from i
 
 ## Offline state migration and rollback preparation
 
-`pnpm run state:transfer` accepts one JSON request on stdin and requires MAIL_MCP_CONFIG. It imports no IMAP, MCP client or Keychain code. No migration is triggered by startup. Stop both workflow versions before an explicitly approved transfer; retain the old installation and ID-only state snapshot privately. Never export credentials as part of backup.
+`npm run state:transfer` accepts one JSON request on stdin and requires MAIL_MCP_CONFIG. It imports no IMAP, MCP client or Keychain code. No migration is triggered by startup. Stop both workflow versions before an explicitly approved transfer; retain the old installation and ID-only state snapshot privately. Never export credentials as part of backup.
 
 A verify request has mode `verify`, an absolute source path and its independently reviewed SHA-256 as sourceSha256. Verification reads and validates only; it creates no locks or state files. For example, use a synthetic file with `{"mode":"verify","source":"/absolute/path/legacy.json","sourceSha256":"<64 lowercase hex digits>"}`.
 
@@ -63,7 +69,7 @@ Installation, real configuration, state transfer, credential storage/trust, tunn
 Each step is its own state; report which one was reached. Pushing source is not a deployment.
 
 1. Configured: write a new reviewed config for this version before building, because the build embeds it and compiles `installRoot` and `accountId` into the helper. Give it a new, versioned `installRoot` with no symlinked path component; never reuse or overwrite the active one. Keep `statePath` the same as the previous version-2 release so the latest state carries over. For the first install after the version-1 monitor, set `statePath` and the other fields by conversion step 3 below instead.
-2. Built: on the operator's Mac (see "Frozen backend and separate workflow"), run `mise install`, `pnpm install --frozen-lockfile`, then `MAIL_MCP_BUILD_CONFIG=<this version's config> pnpm run build:backend` and `pnpm run build:workflow`. Record the commit SHA with the printed `manifestSha256`, `helperSha256` and workflow `treeSha256` in the private operator log.
+2. Built: on the operator's Mac (see "Frozen backend and separate workflow"), run `mise install`, `npm ci --ignore-scripts`, then `MAIL_MCP_BUILD_CONFIG=<this version's config> npm run build:backend` and `npm run build:workflow`. Record the commit SHA with the printed `manifestSha256`, `helperSha256` and workflow `treeSha256` in the private operator log.
 3. Installed: copy the backend stage to `installRoot` and the workflow stage to its own new directory, then run `<installRoot>/MailMcpBridge --verify-installed`, which must print `RELEASE_INTEGRITY_OK`.
 4. Keychain authorized: a rebuilt helper does not inherit Keychain permission. Run `<installRoot>/MailMcpBridge --user-authorize` in a terminal and approve the existing item in the macOS dialog yourself, then confirm noninteractive access with `--keychain-check`, which must report `KEYCHAIN_READ_STAGE_OK` and exit 0.
 5. Activated: stop the previous version so the two never run concurrently, then point the parent agent at the new version. The monitor command is `MAIL_MCP_CONFIG=<this version's config> <workflow dir>/node <workflow dir>/src/workflow-command.js --monitor-evidence` with one JSON request on stdin (`status`, `next`, `reserve`, `accepted`, `not-sent`, `skip`). Collect the stderr evidence and keep stdout out of logs. On-demand reads use the MCP server `<installRoot>/MailMcpBridge <accountId>`, which exposes `mail_list`, `mail_search` and `mail_fetch`.

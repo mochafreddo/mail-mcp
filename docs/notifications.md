@@ -4,16 +4,7 @@ Leave notifications off unless the user requests them. Keep on-demand reads avai
 
 ## Check the parent agent
 
-For the employee package, import `notifyInstalled` from [setup.js](../src/setup.js) in the parent process. Use the same `active` manifest reference and pin as in [agent setup](agent-setup.md). Leave `MAIL_MCP_CONFIG` unset. Bind the examples below to the installed release.
-
-```js
-const active = {file, pin};
-const notifications = (raw, parent) => notifyInstalled(active, raw, parent);
-```
-
-Await each call. After an update, restart the parent integration with the new manifest and pin. The parent verifies the launcher and checks for exactly `mail_status`, `mail_list`, `mail_search`, and `mail_fetch`. It inspects INBOX with `mail_list({account:'primary', inspect:true})` and checks the configuration digest before reading messages. Use the same function for `status`, `accepted`, and `not-sent` during reconciliation.
-
-For the separate workflow build, use its [notifications](../src/typed/notification-automation.ts) export with the reviewed `MAIL_MCP_CONFIG`. Run only one monitor for the account. Stop the previous monitor and drain in-flight sends before switching agents.
+Notifications need the operator's workflow build. The [server installed by setup](employee-setup.md) has none. Use the build's [notifications](../src/typed/notification-automation.ts) export with the reviewed `MAIL_MCP_CONFIG` and await each call. Run only one monitor for the account. Stop the previous monitor and drain in-flight sends before switching agents.
 
 Supply a `NotificationParent` with the following operations. Keep the schedule in the parent. Serialize changes and runs for the account, including across restarts.
 
@@ -34,4 +25,4 @@ Use the workflow command's `{"action":"activate"}` only as part of an approved o
 
 For retained state, expect `RESUMED` or a reconciliation request. A higher UIDNEXT raises only the saved upper bound. The monitor keeps the processed UID, pending delivery, and acceptance history. For example, after observing UIDNEXT 101 and then 150, the monitor stops if it sees 130.
 
-Keep the employee installation receipt and the account's monitor state together across reinstalls. The state filename uses the verified account hash. Use `resume-only` for workflow upgrades. On `MIGRATION_REQUIRED`, recover the retained state before retrying. Never run `init` to replace a missing checkpoint. On `CURSOR_REJECTED` or `UIDVALIDITY_RESET_REQUIRED`, confirm that scheduled runs stopped. Follow [continuity recovery](mailbox-continuity-recovery.md) before re-enabling.
+Use `resume-only` for workflow upgrades. On `MIGRATION_REQUIRED`, recover the retained state before retrying. Never run `init` to replace a missing checkpoint. On `CURSOR_REJECTED` or `UIDVALIDITY_RESET_REQUIRED`, confirm that scheduled runs stopped. Follow [continuity recovery](mailbox-continuity-recovery.md) before re-enabling.

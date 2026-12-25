@@ -15,10 +15,8 @@ test('local verification stops before running tools when dependencies are missin
   const bin=join(root,'node_modules/typescript/bin');
   mkdirSync(bin,{recursive:true});
   writeFileSync(join(bin,'tsc'),"require('node:fs').writeFileSync('compiler-called','');process.exit(1);");
-  writeFileSync(join(root,'pnpm'),'#!/bin/sh\n: > pnpm-called\nexit 1\n',{mode:0o700});
   const result=spawnSync(process.execPath,['scripts/verify-local.mjs'],{cwd:root,encoding:'utf8',env:{PATH:root}});
   assert.equal(result.status,1);
   assert.match(result.stderr,/DEPENDENCY_MISSING/);
   assert.equal(existsSync(join(root,'compiler-called')),false);
-  assert.equal(existsSync(join(root,'pnpm-called')),false);
 });
