@@ -23,7 +23,32 @@ export async function prepareProfile({username,password,profile},args,discover=d
   return profileSchema.parse({username,uidValidity:result.uidValidity,startBoundary});
 }
 
-export async function serveEmployee({username,password,profile},transport,connection) {
+function reconnectingInbox(open) {
+  let inbox=open(),last=Promise.resolve(),ended=false;
+  async function readOrReconnect(operation) {
+    const reused=inbox.diagnostics().attempts>0;
+    try {
+      return await inbox.read(operation);
+    } catch(error) {
+      if (!reused || ended || !['IMAP_UNAVAILABLE','SESSION_CLOSED'].includes(error.code)) throw error;
+      inbox=open();
+      return inbox.read(operation);
+    }
+  }
+  return {
+    read(operation) {
+      const next=last.then(()=>readOrReconnect(operation));
+      last=next.catch(()=>{});
+      return next;
+    },
+    close() {
+      ended=true;
+      inbox.close();
+    }
+  };
+}
+
+export async function serveEmployee({username,password,profile},transport,connect=openInboxConnection) {
   if (!profile || profile.username!==username) throw Error('PROFILE_REQUIRED');
   const host='ezmail.bizmeka.com';
   const identity=createHash('sha256').update(username).digest('hex');
@@ -34,7 +59,7 @@ export async function serveEmployee({username,password,profile},transport,connec
     uidValidity:profile.uidValidity,startBoundary:profile.startBoundary}));
   const {catchupRead}=await import('./catchup-read.js');
   const {createFixedBackendServer}=await import('./backend-server.js');
-  const inbox=connection??openInboxConnection({config:()=>({host,user:username,pass:password})});
+  const inbox=reconnectingInbox(()=>connect({config:()=>({host,user:username,pass:password})}));
   const mail=catchupRead(inbox);
   const server=createFixedBackendServer(mail,{secret:password});
   server.registerTool('mail_status',{

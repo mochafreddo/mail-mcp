@@ -31,13 +31,14 @@ test('employee MCP checks metadata before an explicit list and read',async t=>{
       if(['fetchAll','fetchOne','download'].includes(key)) operations.push(key);
       return target[key];
     }
-  }),evidence)),close:()=>inbox.close()};
+  }),evidence)),diagnostics:()=>inbox.diagnostics(),close:()=>inbox.close()};
+  const connect=()=>connection;
   const [a,b]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:'synthetic',version:'1'});
   process.env.MAIL_MCP_CONFIG='forbidden';
-  await assert.rejects(serveEmployee(credentials,b,connection),/CONFIG_REJECTED/);
+  await assert.rejects(serveEmployee(credentials,b,connect),/CONFIG_REJECTED/);
   delete process.env.MAIL_MCP_CONFIG;
-  const server=await serveEmployee(credentials,b,connection);
+  const server=await serveEmployee(credentials,b,connect);
   t.after(async()=>{await client.close();await server.close();});
   await client.connect(a);
   assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name).sort(),['mail_fetch','mail_list','mail_search','mail_status']);
