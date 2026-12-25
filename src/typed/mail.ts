@@ -63,6 +63,11 @@ export function summary(message:Pick<FetchMessageObject,'uid'>&Partial<FetchMess
 
 export const TEXT_BODY_BYTES=65536;
 
+// The converter recurses for each nested element, and TEXT_BODY_BYTES leaves room for enough of them to overflow the call stack. The lowest overflow measured was about 1,600 levels, with h1.
+const HTML_DEPTH=500;
+// Stands in for the converter's own '...', which a sender can also write.
+const CUT='\uffff';
+
 export function textPart(structure:MessageStructureObject|undefined) {
  const texts:Array<{part:string;type:string}>=[]; const attachments:Array<{filename:string;contentType:string;size:number}>=[];
  const pending=[structure]; let visited=0,shortened=false;
@@ -104,8 +109,13 @@ async function downloadText(client:ReadClient,uid:number,selected:NonNullable<Re
   chunks.push(data);
  }
  const decoded=Buffer.concat(chunks).toString('utf8');
- const text=selected.type==='text/html' ? convert(decoded.replace(/\r?\n/g,'\n')) : decoded;
- return {text:text.slice(0,10000),bodyBytes:bytes,bodyMayBeTruncated:bytes===TEXT_BODY_BYTES||text.length>10000};
+ let text=decoded,cut=false;
+ if (selected.type==='text/html') {
+  text=convert(decoded.replace(/\r?\n/g,'\n'),{limits:{maxDepth:HTML_DEPTH,ellipsis:CUT}});
+  cut=text.includes(CUT);
+  text=text.replaceAll(CUT,'...');
+ }
+ return {text:text.slice(0,10000),bodyBytes:bytes,bodyMayBeTruncated:cut||bytes===TEXT_BODY_BYTES||text.length>10000};
 }
 
 export async function readTextBody(client:ReadClient,uid:number,uidValidity:string) {
