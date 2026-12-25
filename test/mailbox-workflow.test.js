@@ -329,6 +329,23 @@ test('monitor resumes a pending message without usable text and advances after a
   assert.equal(following.body.text,'Synthetic body');
  }));
 });
+test('monitor offers a deeply nested HTML message and advances after skip',()=>fixture(async f=>{
+ await f.call({action:'init',uidValidity:'777',afterUid:0});
+ const next=async()=>{
+  const connection=syntheticInbox({html:'<p>Readable start</p>'+'<div>'.repeat(5500)+'innermost'});
+  try {
+   return await served(createCatchupServer(catchupRead(connection)),transport=>
+    withCatchupAdapter(mail=>workflow({action:'next'},{file:f.file,mail}),transport));
+  } finally {connection.close();}
+ };
+ const ready=await next();
+ assert.equal(ready.status,'MESSAGE_READY');
+ assert.equal(ready.body.uid,1);
+ assert.match(ready.body.text,/^Readable start/);
+ assert.equal(ready.body.bodyMayBeTruncated,true);
+ await f.call({action:'skip',deliveryId:ready.deliveryId});
+ assert.equal((await next()).body.uid,2);
+}));
 test('a body read timeout remains a failure through catch-up and leaves the delivery pending',t=>fixture(async f=>{
  t.mock.timers.enable({apis:['setTimeout']});
  await f.call({action:'init',uidValidity:'777',afterUid:0});
