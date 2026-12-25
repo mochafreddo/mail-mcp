@@ -1,6 +1,6 @@
 # Employee setup
 
-This page describes how setup from source works and where its protection ends. [Issue #8](https://github.com/mochafreddo/mail-mcp/issues/8) holds the scope and the reasons. Agents follow [agent setup](agent-setup.md) for the steps. macOS setup is implemented but not yet verified on a clean Mac. [Issue #12](https://github.com/mochafreddo/mail-mcp/issues/12) adds Windows.
+This page describes how setup from source works and where its protection ends. [Issue #8](https://github.com/mochafreddo/mail-mcp/issues/8) holds the scope and the reasons. Agents follow [agent setup](agent-setup.md) for the steps. macOS setup is implemented but not yet tried with a real mailbox or on a Mac without developer tools. [Issue #12](https://github.com/mochafreddo/mail-mcp/issues/12) adds Windows.
 
 ## What setup installs
 

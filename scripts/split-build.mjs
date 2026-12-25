@@ -93,7 +93,7 @@ async function payload(project,target,files,names,sourceProject=project){
 }
 async function writeBackend(project,target){
  const config=validateRuntimeConfig(JSON.parse(await readFile(process.env.MAIL_MCP_BUILD_CONFIG || project+'/config/example.json','utf8')));
- await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text']);
+ await payload(project,target+'/payload',BACKEND_FILES,['@modelcontextprotocol/sdk','zod','imapflow','html-to-text','htmlparser2']);
  await writeFile(target+'/payload/runtime-config.json',JSON.stringify(config,null,2)+'\n');
  const files=await fingerprints(target+'/payload');const indexed=Object.fromEntries(Object.entries(files).map(([k,v])=>['payload/'+k,v]));
  const manifest=JSON.stringify({version:SPLIT_VERSION,files:indexed},null,2)+'\n';await writeFile(target+'/manifest.json',manifest);

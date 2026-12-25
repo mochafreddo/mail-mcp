@@ -6,7 +6,7 @@ A local stdio MCP server that reads one Bizmeka EZ INBOX without changing it. So
 
 ## Install for one mailbox
 
-**Approved version: none yet.** Setup from source works on macOS in tests, but no clean Mac has verified it. Once one has, this section names one tag and its full commit SHA. Install only that commit.
+**Approved version: none yet.** Setup from source works on macOS in tests with synthetic mail, but nobody has used it with a real mailbox. Once the maintainer has, this section names one tag and its full commit SHA. Install only that commit.
 
 Give an agent this repository's address and ask it to connect your mail. The agent follows [agent setup](docs/agent-setup.md) and runs `setup.sh`, which needs no administrator rights, compiler or existing Node.js. You choose the apps, the start date and whether this device keeps your password, and you type the password only into a system dialog. Read the [protection limit](docs/employee-setup.md#protection-limit) before you connect. Windows support is [planned](https://github.com/mochafreddo/mail-mcp/issues/12).
 

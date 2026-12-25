@@ -2,15 +2,16 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { openInboxConnection } from '../../src/inbox-connection.js';
 
-export function syntheticInbox({body='missing-text', text='Synthetic body', beforeBody, receiptDates, changedReadState=false, uidNext=3, uidValidity=777n}={}) {
+export function syntheticInbox({body='missing-text', text='Synthetic body', html, beforeBody, receiptDates, changedReadState=false, uidNext=3, uidValidity=777n}={}) {
   const received = new Date('2026-10-14T00:00:00.000Z');
   const attachment = {type:'application/pdf',part:'2',disposition:'attachment',parameters:{name:'synthetic.pdf'},size:42};
   const plain = {type:'text/plain',part:'1'};
+  const inline = html===undefined ? plain : {type:'text/html',part:'1'};
   const rows = [1,2].map(uid => ({
     uid, internalDate:receiptDates?receiptDates[uid-1]:received, flags:new Set(), size:100,
     envelope:{date:receiptDates?new Date(uid===1?'2030-01-01':'2000-01-01'):undefined,subject:`Synthetic subject ${uid}`,messageId:`<${uid}@example.invalid>`},
     bodyStructure:uid===1
-      ? {type:'multipart/mixed',childNodes:body==='missing-text'?[attachment]:[plain,attachment]}
+      ? {type:'multipart/mixed',childNodes:html===undefined&&body==='missing-text'?[attachment]:[inline,attachment]}
       : plain
   }));
 
@@ -32,6 +33,7 @@ export function syntheticInbox({body='missing-text', text='Synthetic body', befo
       return row;
     },
     download:async uid=>{
+      if (uid===1 && html!==undefined) return {meta:{contentType:'text/html'},content:Readable.from([html])};
       if (uid===1 && body==='missing-text') throw Error('No text part to download');
       const unsupported = uid===1 && body==='unsupported-mime';
       return {
