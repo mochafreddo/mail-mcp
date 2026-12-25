@@ -10,10 +10,11 @@ export const mailboxStateSchema=createStateSchema(RUNTIME_CONFIG);
 export type {MailboxState} from './state-contract.ts';
 import {createStateSchema,PAGE_UID_SPAN,isBoundedUidWindow,mailDeliveryId,uidInWindow} from './state-contract.ts';
 import type {MailboxState} from './state-contract.ts';
+import type {ShortenedField} from './message-limits.ts';
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
 export type Cursor=z.infer<typeof cursorSchema>;
-export type MailMessage={uid:number;receivedAt:string;messageId?:string|null;date?:string|null;size?:number;from?:unknown[]};
-export type MailBody={uid:number;readStatePreserved:boolean;messageId?:string|null;date?:string|null;size?:number;from?:unknown[];[key:string]:unknown};
+export type MailMessage={uid:number;receivedAt:string;messageId?:string|null;date?:string|null;size?:number;from?:unknown[];shortened?:ShortenedField[]};
+export type MailBody={uid:number;readStatePreserved:boolean;messageId?:string|null;date?:string|null;size?:number;from?:unknown[];shortened?:ShortenedField[];[key:string]:unknown};
 export type MailPage={uidValidity:string;messages:MailMessage[];window:Cursor;nextCursor:Cursor;hasMore:boolean};
 export type MailAdapter={
   inspect():Promise<{uidValidity:string;uidNext:number;continuity?:ContinuityEvidence}>;

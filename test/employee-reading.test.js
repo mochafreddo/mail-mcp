@@ -11,12 +11,12 @@ const profile={username,uidValidity:'777',startBoundary:{date:null,timeZone:'UTC
 const window={uidValidity:'777',afterUid:0,upperUid:9};
 
 test('employee MCP keeps reading after a failure',async t=>{
-  const mailbox={messages:[{uid:1},{uid:2}]};
+  const mailbox={password:'synthetic-only',messages:[{uid:1},{uid:2}]};
   const imap=await loopbackImap(t,mailbox);
   delete process.env.MAIL_MCP_CONFIG;
   const [near,far]=InMemoryTransport.createLinkedPair();
   const client=new Client({name:'synthetic',version:'1'});
-  const server=await serveEmployee({username,password:'synthetic-only',profile},far,imap.connect);
+  const server=await serveEmployee({username,password:mailbox.password,profile},far,imap.connect);
   t.after(async()=>{await client.close();await server.close();});
   await client.connect(near);
   const call=async(name,input)=>{
@@ -56,22 +56,30 @@ test('employee MCP keeps reading after a failure',async t=>{
 
   await t.test('a read works after the server stops answering',async()=>{
     mailbox.silentOn=/^UID FETCH/;
+    const before=imap.logins;
     assert.equal((await list()).error,'IMAP_UNAVAILABLE');
+    assert.equal(imap.logins,before+1);
     mailbox.silentOn=undefined;
     assert.deepEqual(await listed(),[1,2]);
+  });
+
+  await t.test('a read works after a message is rejected',async()=>{
+    mailbox.messages=[{uid:1},{uid:2,markSeen:true}];
+    assert.equal((await fetch(2)).error,'READ_STATE_CHANGED');
+    assert.equal((await fetch(1)).uid,1);
   });
 
   await t.test('overlong headers are shortened and marked in list, search and fetch',async()=>{
     const recipients=Array.from({length:21},(_,i)=>['Recipient',`to${i}`]);
     mailbox.messages=[
-      {uid:1},
+      {uid:1,subject:'S'.repeat(1024),to:recipients.slice(1)},
       {uid:3,to:recipients},
-      {uid:4,subject:'S'.repeat(1025),from:[['N'.repeat(257),'a'.repeat(400)]],messageId:`<${'m'.repeat(600)}@example.invalid>`,filename:'f'.repeat(513)}
+      {uid:4,subject:'S'.repeat(1025),from:[['N'.repeat(257),'a'.repeat(400)]],messageId:`<${'m'.repeat(600)}@example.invalid>`,filename:'f'.repeat(513),subtype:'x'.repeat(200),attachments:51}
     ];
     const {messages}=await list();
     assert.deepEqual(messages.map(message=>message.uid),[1,3,4]);
-    const [plain,crowded,long]=messages;
-    assert.equal('shortened' in plain,false);
+    const [atLimit,crowded,long]=messages;
+    assert.equal('shortened' in atLimit,false);
     assert.equal(crowded.to.length,20);
     assert.equal(crowded.to[19].address,'to19@example.invalid');
     assert.deepEqual(crowded.shortened,['to']);
@@ -83,7 +91,8 @@ test('employee MCP keeps reading after a failure',async t=>{
     const {receivedAt,...headers}=crowded;
     assert.partialDeepStrictEqual(await fetch(3),{...headers,text:'Synthetic body'});
     const body=await fetch(4);
-    assert.equal(body.attachments[0].filename,'f'.repeat(512));
+    assert.equal(body.attachments.length,50);
+    assert.deepEqual([body.attachments[0].filename.length,body.attachments[0].contentType.length],[512,128]);
     assert.deepEqual(body.shortened,['messageId','subject','from','attachments']);
   });
 
@@ -95,14 +104,17 @@ test('employee MCP keeps reading after a failure',async t=>{
     assert.deepEqual([found.messages.map(message=>message.uid),found.coverage],[[1],'incomplete']);
     assert.equal((await search({subject:'sss'})).coverage,'window-complete');
     assert.equal((await search({from:'nobody'})).coverage,'window-complete');
+    mailbox.messages=[{uid:4,from:Array.from({length:21},(_,i)=>['Sender',`from${i}`])}];
+    assert.equal((await search({from:'from20'})).coverage,'incomplete');
+    assert.equal((await search({from:'from20',subject:'absent'})).coverage,'window-complete');
   });
 
   await t.test('a rejected password is not tried again',async()=>{
     await imap.drop();
-    mailbox.rejectLogin=true;
+    mailbox.password='changed-on-server';
     const before=imap.logins;
     assert.equal((await list()).error,'AUTH_FAILED');
-    mailbox.rejectLogin=false;
+    mailbox.password='synthetic-only';
     assert.equal((await list()).error,'AUTH_FAILED');
     assert.equal((await fetch(1)).error,'AUTH_FAILED');
     assert.equal(imap.logins,before+1);

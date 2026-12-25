@@ -22,7 +22,7 @@ export async function loopbackImap(t,mailbox) {
         if(mailbox.silentOn?.test(command)) continue;
         if(parts[0]==='LOGIN') {
           logins++;
-          if(mailbox.rejectLogin) {socket.write(`${tag} NO [AUTHENTICATIONFAILED] rejected\r\n`);continue;}
+          if(!command.includes(mailbox.password)) {socket.write(`${tag} NO [AUTHENTICATIONFAILED] rejected\r\n`);continue;}
         } else if(command==='CAPABILITY') socket.write('* CAPABILITY IMAP4rev1\r\n');
         else if(/^(LIST|LSUB) /.test(command)) socket.write(`* ${parts[0]} (\\HasNoChildren) "/" "INBOX"\r\n`);
         else if(parts[0]==='EXAMINE') {
@@ -56,12 +56,12 @@ export async function loopbackImap(t,mailbox) {
   };
 }
 
-function fetchItems({uid,subject='Report',from=[['Sender','sender']],to=[],messageId=`<${uid}@example.invalid>`,filename='report.pdf',text='Synthetic body'},command) {
+function fetchItems({uid,subject='Report',from=[['Sender','sender']],to=[],messageId=`<${uid}@example.invalid>`,filename='report.pdf',subtype='PDF',attachments=1,markSeen=false,text='Synthetic body'},command) {
   const addresses=list=>list.length?`(${list.map(([name,user])=>`("${name}" NIL "${user}" "example.invalid")`).join('')})`:'NIL';
   const mime='Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n';
-  const items=[`UID ${uid}`,'FLAGS ()','INTERNALDATE "01-Feb-2026 00:00:00 +0000"',`RFC822.SIZE ${text.length}`];
+  const items=[`UID ${uid}`,`FLAGS (${markSeen&&!command.includes('ENVELOPE')?'\\Seen':''})`,'INTERNALDATE "01-Feb-2026 00:00:00 +0000"',`RFC822.SIZE ${text.length}`];
   if(command.includes('ENVELOPE')) items.push(`ENVELOPE ("01 Jan 2026 00:00:00 +0000" "${subject}" ${addresses(from)} NIL NIL ${addresses(to)} NIL NIL NIL "${messageId}")`);
-  if(command.includes('BODYSTRUCTURE')) items.push(`BODYSTRUCTURE (("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" ${text.length} 1) ("APPLICATION" "PDF" ("NAME" "${filename}") NIL NIL "BASE64" 42) "MIXED")`);
+  if(command.includes('BODYSTRUCTURE')) items.push(`BODYSTRUCTURE (("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" ${text.length} 1) ${`("APPLICATION" "${subtype}" ("NAME" "${filename}") NIL NIL "BASE64" 42) `.repeat(attachments)}"MIXED")`);
   if(command.includes('BODY.PEEK[1.MIME]')) items.push(`BODY[1.MIME] {${mime.length}}\r\n${mime}`);
   if(command.includes('BODY.PEEK[1]')) items.push(`BODY[1]<0> {${text.length}}\r\n${text}`);
   return items.join(' ');
