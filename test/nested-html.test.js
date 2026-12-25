@@ -38,6 +38,21 @@ test('employee MCP reads and searches past a deeply nested HTML message',async t
     assert.deepEqual(found.messages.map(m=>m.uid),[2]);
     assert.equal(found.coverage,'incomplete');
   });
+  await t.test('marks a second body element below the depth limit as missing',async()=>{
+    const read=await fetchFirst('<body>First</body>'+'<div>'.repeat(5500)+'<body>Second</body>');
+    assert.equal(read.text,'First');
+    assert.equal(read.bodyMayBeTruncated,true);
+  });
+  // html-to-text 10.0.1 throws on a Roman list number above 9999.
+  await t.test('goes on past HTML that the converter rejects',async()=>{
+    const html='<ol type="I" start="10000"><li>Item</li></ol>';
+    const read=await fetchFirst(html);
+    assert.equal(read.text,'');
+    assert.equal(read.bodyMayBeTruncated,true);
+    const found=await call(html,'mail_search',{filters:{body:'synthetic body'}});
+    assert.deepEqual(found.messages.map(m=>m.uid),[2]);
+    assert.equal(found.coverage,'incomplete');
+  });
   await t.test('keeps ordinary nesting whole, including an ellipsis the sender wrote',async()=>{
     const html=nested(300)+'<p>...</p>';
     const read=await fetchFirst(html);

@@ -1,4 +1,5 @@
 import { convert } from 'html-to-text';
+import { Parser } from 'htmlparser2';
 import {readRuntimeConfig} from './runtime-config.ts';
 import {MESSAGE_LIMITS,type ShortenedField} from './message-limits.ts';
 import type {ImapFlow,ImapFlowOptions,MailboxObject,FetchMessageObject,MessageAddressObject,MessageStructureObject} from 'imapflow';
@@ -65,8 +66,20 @@ export const TEXT_BODY_BYTES=65536;
 
 // The converter recurses for each nested element, and TEXT_BODY_BYTES leaves room for enough of them to overflow the call stack. The lowest overflow measured was about 1,600 levels, with h1.
 const HTML_DEPTH=500;
-// Stands in for the converter's own '...', which a sender can also write.
-const CUT='\uffff';
+
+function htmlDepth(html:string) {
+ let depth=0,deepest=0;
+ new Parser({onopentag(){deepest=Math.max(deepest,++depth);},onclosetag(){depth--;}}).end(html);
+ return deepest;
+}
+
+function htmlToText(html:string) {
+ try {return {text:convert(html,{limits:{maxDepth:HTML_DEPTH}}),cut:htmlDepth(html)>=HTML_DEPTH};}
+ catch {
+  // The converter throws on some input that a sender controls, such as a Roman list number above 9999.
+  return {text:'',cut:true};
+ }
+}
 
 export function textPart(structure:MessageStructureObject|undefined) {
  const texts:Array<{part:string;type:string}>=[]; const attachments:Array<{filename:string;contentType:string;size:number}>=[];
@@ -109,12 +122,7 @@ async function downloadText(client:ReadClient,uid:number,selected:NonNullable<Re
   chunks.push(data);
  }
  const decoded=Buffer.concat(chunks).toString('utf8');
- let text=decoded,cut=false;
- if (selected.type==='text/html') {
-  text=convert(decoded.replace(/\r?\n/g,'\n'),{limits:{maxDepth:HTML_DEPTH,ellipsis:CUT}});
-  cut=text.includes(CUT);
-  text=text.replaceAll(CUT,'...');
- }
+ const {text,cut}=selected.type==='text/html' ? htmlToText(decoded.replace(/\r?\n/g,'\n')) : {text:decoded,cut:false};
  return {text:text.slice(0,10000),bodyBytes:bytes,bodyMayBeTruncated:cut||bytes===TEXT_BODY_BYTES||text.length>10000};
 }
 
