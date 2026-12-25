@@ -85,6 +85,15 @@ test('checkpoint write failure removes the temporary file and preserves the prev
  assert.deepEqual(await readdir(f.dir),[path.basename(f.file)]);
  assert.equal((await f.call({action:'next'})).body.uid,1);
 }));
+test('a repeated message with a shortened sender or Message-ID is offered again',()=>fixture(async f=>{
+ const page=f.mail.page;let field;
+ f.mail.page=async(...args)=>{const p=await page(...args);for(const m of p.messages)Object.assign(m,{messageId:'<same@example.invalid>',shortened:[field]});return p;};
+ await f.call({action:'init',uidValidity:'777',afterUid:0});let uid=0;
+ for(field of ['from','messageId'])for(let copy=0;copy<2;copy++){
+  f.add(1);const next=await f.call({action:'next'});assert.equal(next.body?.uid,++uid);
+  await f.call({action:'reserve',deliveryId:next.deliveryId});await f.call({action:'accepted',deliveryId:next.deliveryId,acceptanceRef:'synthetic-ref'});
+ }
+}));
 test('delivered Message-ID plus metadata dedup skips repeated UID occurrence; missing ID does not',()=>fixture(async f=>{
  await f.call({action:'init',uidValidity:'777',afterUid:0});f.add(3);const original=f.mail.page;
  f.mail.page=async(...args)=>{const r=await original(...args);for(const m of r.messages)m.messageId=m.uid===3?null:'<same@example.invalid>';return r;};

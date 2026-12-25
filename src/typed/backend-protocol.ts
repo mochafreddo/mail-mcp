@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import {continuityEvidence} from './external-errors.ts';
 import { PUBLIC_ACCOUNT,START_BOUNDARY,CONFIG_DIGEST,RUNTIME_CONFIG,cursorSchema } from '../mail-protocol.js';
+import {MESSAGE_LIMITS as limits,SHORTENABLE_FIELDS} from './message-limits.ts';
 import { PAGE_UID_SPAN,isBoundedUidWindow,uidInWindow } from './state-contract.ts';
 const account=z.literal(PUBLIC_ACCOUNT);
 const boundCursor=cursorSchema.refine(c=>c.uidValidity===RUNTIME_CONFIG.expectedUidValidity,'UIDVALIDITY mismatch');
@@ -21,14 +22,14 @@ export const backendSchemas={
  }).strict().refine(i=>!!i.window!==!!i.cursor,'Supply either window or cursor'),
  fetch:z.object({account,uid:z.number().int().min(1).max(4294967295),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity),window,snapshotUpperUid:cursorSchema.shape.upperUid.optional()}).strict().refine(i=>i.uidValidity===i.window.uidValidity&&uidInWindow(i.uid,i.window)&&(i.snapshotUpperUid??i.window.upperUid)>=i.window.upperUid,'UID outside window or window outside snapshot')
 };
-const address=z.object({name:z.string().max(256),address:z.string().max(320)}).strict();
-const message=z.object({uid:z.number().int().positive(),messageId:z.string().max(512).nullable(),subject:z.string().max(1024),from:z.array(address).max(20),to:z.array(address).max(20),date:z.string().nullable(),size:z.number().nonnegative(),read:z.boolean(),receivedAt:z.string().datetime()}).strict();
+const address=z.object({name:z.string().max(limits.addressName),address:z.string().max(limits.address)}).strict();
+const message=z.object({uid:z.number().int().positive(),messageId:z.string().max(limits.messageId).nullable(),subject:z.string().max(limits.subject),from:z.array(address).max(limits.addresses),to:z.array(address).max(limits.addresses),date:z.string().nullable(),size:z.number().nonnegative(),read:z.boolean(),receivedAt:z.string().datetime(),shortened:z.array(z.enum(SHORTENABLE_FIELDS)).min(1).optional()}).strict();
 const base={configDigest:z.literal(CONFIG_DIGEST),account,mailbox:z.literal('INBOX'),uidValidity:z.literal(RUNTIME_CONFIG.expectedUidValidity)};
 const page=z.object({...base,messages:z.array(message).max(PAGE_UID_SPAN),window,nextCursor:boundCursor,hasMore:z.boolean()}).strict();
 const inspect=z.object({...base,continuity:continuityEvidence.optional(),uidNext:z.number().int().min(1).max(4294967296),startBoundary:z.object({date:z.literal(START_BOUNDARY.date),timeZone:z.literal(START_BOUNDARY.timeZone),utc:z.literal(START_BOUNDARY.utc)}).strict()}).strict();
 const bodyBase=message.omit({receivedAt:true}).extend({
  ...base,
- attachments:z.array(z.object({filename:z.string().max(512),contentType:z.string().max(128),size:z.number().nonnegative()}).strict()).max(50),
+ attachments:z.array(z.object({filename:z.string().max(limits.filename),contentType:z.string().max(limits.contentType),size:z.number().nonnegative()}).strict()).max(limits.attachments),
  readStatePreserved:z.literal(true),
  contentTrust:z.string().max(256)
 });
