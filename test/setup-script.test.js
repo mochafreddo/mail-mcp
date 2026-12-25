@@ -60,7 +60,7 @@ echo "$@" >> '${root}/requests'
 while [ "$1" != -o ]; do shift; done
 cp '${runtime}' "$2"\n`,{mode:0o755});
   return {
-    base,home,lock,pin,
+    base,home,source,lock,pin,
     copies:()=>readdirSync(base).filter(name=>name.startsWith('app')),
     app:join(base,'app'),
     requests:()=>existsSync(join(root,'requests'))?readFileSync(join(root,'requests'),'utf8'):'',
@@ -144,6 +144,25 @@ test('a second run stops while the first one is open',t=>{
   }
   first.close();
   assert.equal(f.run('remove').status,0);
+});
+
+test('a run that opened a lock file another run has since replaced stops',t=>{
+  const f=fixture(t);
+  f.installOld();
+  const replaceLock=`import {rmSync,writeFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+const exec=DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec=function(sql) {
+  const file=process.env.HOME+'/.mail-mcp/lock';
+  writeFileSync(file+'2','');
+  rmSync(file);
+  writeFileSync(file,'');
+  return exec.call(this,sql);
+};`;
+  const {stdout}=spawnSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(replaceLock),
+    join(f.source,'src/bootstrap.js'),'install'],{encoding:'utf8',env:{HOME:f.home}});
+  assert.deepEqual(JSON.parse(stdout),{stage:'stopped',code:'SETUP_RUNNING'});
+  assert.deepEqual(f.copies(),['app']);
 });
 
 test('removal without an installed copy installs nothing',t=>{

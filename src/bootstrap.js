@@ -1,6 +1,6 @@
 // Runs before the dependencies exist, so it can import only Node modules and files that do the same.
 import {spawnSync} from 'node:child_process';
-import {constants,copyFileSync,cpSync,existsSync,mkdirSync,renameSync,rmdirSync,rmSync} from 'node:fs';
+import {constants,copyFileSync,cpSync,existsSync,mkdirSync,renameSync,rmdirSync,rmSync,statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -26,12 +26,15 @@ function readArguments() {
 function holdLock() {
   mkdirSync(base,{recursive:true,mode:0o700});
   const holder=new DatabaseSync(lock,{timeout:0});
+  const opened=statSync(lock,{throwIfNoEntry:false})?.ino;
   try {
     // The system releases this lock when the process ends, even after a crash.
     holder.exec('PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE');
   } catch {
     throw Error('SETUP_RUNNING');
   }
+  // The previous run deletes the file when it leaves nothing installed. A lock on a deleted file keeps nobody out.
+  if (!opened || statSync(lock,{throwIfNoEntry:false})?.ino!==opened) throw Error('SETUP_RUNNING');
   return holder;
 }
 

@@ -211,26 +211,38 @@ test('remove keeps the receipt until a changed registration can be removed',asyn
   assert.deepEqual(await f.remove(),{stage:'removed'});
 });
 
-for(const [client,name] of [['codex','.codex/config.toml'],['claude-code','.claude.json']]) {
-  test('remove keeps an unrelated '+client+' entry that only mentions the installed copy',async t=>{
-    const f=fixture(t);
+test('remove keeps an unrelated entry that only mentions the installed copy',async t=>{
+  const f=fixture(t);
+  const command=JSON.stringify(join(f.home,'.mail-mcp/app/node')),table='[mcp_servers.mail-mcp]\ncommand = "/other"';
+  for(const [client,name,other] of [
+    ['claude-code','.claude.json',`{"note":${command},"mcpServers":{"mail-mcp":{"command":"/other"}}}`],
+    ['codex','.codex/config.toml',`note = ${command}\n${table}\n`],
+    ['codex','.codex/config.toml',`${table} # ${command}\n`],
+    ['codex','.codex/config.toml',`${table}\n[mcp_servers.mail-mcp.env]\ncommand = ${command}\n`],
+    ['codex','.codex/config.toml',`${table}\n[projects."/work"]\ncommand = ${command}\n`]
+  ]) {
+    const file=join(f.home,name);
+    rmSync(file,{force:true});
+    mkdirSync(join(f.home,'.mail-mcp/app'),{recursive:true});
+    writeFileSync(join(f.home,'.mail-mcp/app/node'),'',{mode:0o700});
     await f.install({clients:[client]});
-    const file=join(f.home,name),command=JSON.stringify(join(f.home,'.mail-mcp/app/node'));
-    const other=client==='codex'?`note = ${command}\n[mcp_servers.mail-mcp]\ncommand = "/other"\n`
-      :`{"note":${command},"mcpServers":{"mail-mcp":{"command":"/other"}}}`;
     writeFileSync(file,other);
-    assert.deepEqual(await f.remove(),{stage:'removed'});
+    assert.deepEqual(await f.remove(),{stage:'removed'},other);
     assert.equal(readFileSync(file,'utf8'),other);
-  });
-}
+  }
+});
 
 test('remove keeps a Codex entry that still starts the installed copy',async t=>{
   const f=fixture(t);
   await f.install({clients:['codex']});
-  const file=join(f.home,'.codex/config.toml'),edited=readFileSync(file,'utf8').replace(/^env.*\n/m,'');
-  writeFileSync(file,edited);
-  assert.deepEqual(await f.remove(),{stage:'incomplete',clients:['codex']});
-  assert.equal(readFileSync(file,'utf8'),edited);
+  const file=join(f.home,'.codex/config.toml'),withoutId=readFileSync(file,'utf8').replace(/^env.*\n/m,'');
+  const command=join(f.home,'.mail-mcp/app/node');
+  for(const edited of [withoutId,withoutId.replace('app/node','app/\\u006eode'),
+    withoutId.replace(JSON.stringify(command),`'${command}'`)]) {
+    writeFileSync(file,edited);
+    assert.deepEqual(await f.remove(),{stage:'incomplete',clients:['codex']},edited);
+    assert.equal(readFileSync(file,'utf8'),edited);
+  }
 });
 
 test('the installed server check starts the server without signing in',async t=>{

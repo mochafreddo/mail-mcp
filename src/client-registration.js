@@ -97,6 +97,11 @@ function decodeAscii(rest) {
       (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+function tomlString(text) {
+  if (text.startsWith("'")) return text.slice(1, -1);
+  return JSON.parse(text.replace(/\\U0000/g, '\\u').replace(/\\x/g, '\\u00'));
+}
+
 function inlineEnv(text) {
   const table = /^env\s*=\s*\{(.*)\}\s*(?:#.*)?$/.exec(text);
   if (!table) return false;
@@ -110,7 +115,7 @@ function inlineEnv(text) {
     const name = key.startsWith('"') ? JSON.parse(key) : key.replace(/^'|'$/g, '');
     if (keys.has(name)) return false;
     keys.add(name);
-    if (value.startsWith('"')) JSON.parse(value.replace(/\\U0000/g, '\\u').replace(/\\x/g, '\\u00'));
+    tomlString(value);
   }
   return true;
 }
@@ -123,14 +128,13 @@ function codexSettings(source = '', entry) {
   const prefix = source.slice(0, index);
   const separator = prefix && suffix && !prefix.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
   const rest = owned ? prefix + separator + suffix : source;
-  const command = JSON.stringify(entry.command);
   let occupied = false, inEntry = false, startsEntry = false;
   for (const line of rest.split(/\r?\n/)) {
     const text = line.trim();
     if (!text || text.startsWith('#')) continue;
     if (/^\[[\w-]+(?:\.[\w-]+)*\]\s*(?:#.*)?$/.test(text)) {
-      inEntry = /^\[mcp_servers\.mail-mcp[.\]]/.test(text);
-      occupied ||= inEntry;
+      inEntry = /^\[mcp_servers\.mail-mcp\]/.test(text);
+      if (/^\[mcp_servers\.mail-mcp[.\]]/.test(text)) occupied = true;
       continue;
     }
     if (/^mcp_servers\b/.test(text)) return 'invalid';
@@ -148,7 +152,8 @@ function codexSettings(source = '', entry) {
       if (!args.every(arg => typeof arg === 'string')) return 'invalid';
       continue;
     }
-    if (inEntry && /^command\s*=/.test(text) && (text.includes(command) || text.includes(`'${entry.command}'`))) startsEntry = true;
+    const command = inEntry && /^command\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')/.exec(text);
+    if (command && tomlString(command[1]) === entry.command) startsEntry = true;
     if (!/^[\w-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|-?\d+)\s*(?:#.*)?$/.test(text)) return 'invalid';
   }
   return {
