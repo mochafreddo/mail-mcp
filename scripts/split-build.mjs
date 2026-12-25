@@ -1,6 +1,6 @@
 import {validateRuntimeConfig} from '../src/typed/runtime-config.ts';
 import { mkdir,rename,copyFile,readFile,writeFile,readdir,lstat,realpath,chmod,open,rm } from 'node:fs/promises';
-import { constants,existsSync,readFileSync,realpathSync } from 'node:fs';
+import { constants,existsSync,readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -19,12 +19,11 @@ function installedClosure(project,names){const found=new Set();const manifest=k=
  for(const n of names)visit(resolve('',n));
  return [...found].sort();}
 function assertLockedProduction(project,packages){
- // pnpm run prepends node_modules/.bin; a dependency's bin must not stand in for pnpm.
- // The child runs in project, so a relative entry would resolve there: keep absolute entries outside the project only.
- const root=realpathSync(project);const inside=d=>{try{const r=realpathSync(d);return r===root||r.startsWith(root+path.sep);}catch{return false;}};
- const PATH=(process.env.PATH||'').split(path.delimiter).filter(d=>path.isAbsolute(d)&&!inside(d)).join(path.delimiter);
- const listed=spawnSync('pnpm',['ls','--prod','--depth','Infinity','--parseable'],{cwd:project,encoding:'utf8',env:{...process.env,PATH}});if(listed.status!==0)throw Error('LOCK_LIST_FAILED');
- const production=new Set(listed.stdout.split('\n').map(l=>path.relative(project,l)));for(const k of packages)if(!production.has(k))throw Error('DEV_PACKAGE_REJECTED');
+ const {packages:locked}=JSON.parse(readFileSync(project+'/package-lock.json','utf8'));
+ for(const k of packages){
+  if(!locked[k]||locked[k].dev||locked[k].devOptional)throw Error('DEV_PACKAGE_REJECTED');
+  if(locked[k].version!==JSON.parse(readFileSync(project+'/'+k+'/package.json','utf8')).version)throw Error('DEPENDENCY_MISMATCH');
+ }
  return packages;}
 async function assertSourceClosure(root,files){
  const sourceRoot=path.resolve(root);
