@@ -71,9 +71,10 @@ function jsonSettings(source, entry) {
   if (Object.hasOwn(config, 'mcpServers') && !isObject(config.mcpServers)) return 'invalid';
   const servers = config.mcpServers ??= {};
   const owned = Object.hasOwn(servers, 'mail-mcp') && isDeepStrictEqual(servers['mail-mcp'], entry);
+  const startsEntry = !owned && servers['mail-mcp']?.command === entry.command;
   if (owned) servers['mail-mcp'] = undefined;
   return {
-    owned, occupied: !owned && Object.hasOwn(servers, 'mail-mcp'), searchable: JSON.stringify(config),
+    owned, startsEntry, occupied: !owned && Object.hasOwn(servers, 'mail-mcp'), searchable: JSON.stringify(config),
     render(next) {
       if (next) servers['mail-mcp'] = next;
       return JSON.stringify(config, null, 2) + '\n';
@@ -122,17 +123,20 @@ function codexSettings(source = '', entry) {
   const prefix = source.slice(0, index);
   const separator = prefix && suffix && !prefix.endsWith('\n') && !suffix.startsWith('\n') ? '\n' : '';
   const rest = owned ? prefix + separator + suffix : source;
-  let occupied = false;
+  const command = JSON.stringify(entry.command);
+  let occupied = false, inEntry = false, startsEntry = false;
   for (const line of rest.split(/\r?\n/)) {
     const text = line.trim();
     if (!text || text.startsWith('#')) continue;
     if (/^\[[\w-]+(?:\.[\w-]+)*\]\s*(?:#.*)?$/.test(text)) {
-      if (/^\[mcp_servers\.mail-mcp[.\]]/.test(text)) occupied = true;
+      inEntry = /^\[mcp_servers\.mail-mcp[.\]]/.test(text);
+      occupied ||= inEntry;
       continue;
     }
     if (/^mcp_servers\b/.test(text)) return 'invalid';
     const project = /^\[projects\.("(?:[^"\\]|\\.)*"|'[^']*')\]\s*(?:#.*)?$/.exec(text);
     if (project) {
+      inEntry = false;
       if (project[1].startsWith('"')) JSON.parse(project[1]);
       continue;
     }
@@ -144,10 +148,11 @@ function codexSettings(source = '', entry) {
       if (!args.every(arg => typeof arg === 'string')) return 'invalid';
       continue;
     }
+    if (inEntry && /^command\s*=/.test(text) && (text.includes(command) || text.includes(`'${entry.command}'`))) startsEntry = true;
     if (!/^[\w-]+\s*=\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|true|false|-?\d+)\s*(?:#.*)?$/.test(text)) return 'invalid';
   }
   return {
-    owned, occupied,
+    owned, startsEntry, occupied,
     searchable: decodeAscii(rest),
     render(next) {
       if (!next) return rest;
@@ -163,10 +168,7 @@ function inspectRegistration(client, source, entry) {
       settings.searchable.toLowerCase().includes(entry.env.MAIL_MCP_REGISTRATION.toLowerCase())) {
     return {status: 'conflict', unresolved: true};
   }
-  if (settings.occupied) {
-    const command = JSON.stringify(entry.command).slice(1, -1);
-    return {status: 'conflict', unresolved: settings.searchable.includes(command)};
-  }
+  if (settings.occupied) return {status: 'conflict', unresolved: settings.startsEntry};
   return {status: settings.owned ? 'owned' : 'absent', render: settings.render};
 }
 

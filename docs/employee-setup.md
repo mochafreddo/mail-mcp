@@ -15,7 +15,7 @@ Setup needs no administrator rights, compiler, signed installer or existing Node
 
 1. [`setup.sh`](../setup.sh) downloads the Node.js archive named in [`node.sha256`](../node.sha256) and refuses it when the SHA-256 differs.
 2. [`bootstrap.js`](../src/bootstrap.js) builds a new copy beside the installed one and installs the versions in `package-lock.json` with install scripts off. npm ignores personal npm settings and refuses a package that does not match the lockfile. The new copy then replaces the installed one. A failure before that leaves the installed copy in place.
-3. [`setup.js`](../src/setup.js) asks for the choices in system dialogs, signs in once and removes the registrations of clients that are no longer chosen. It then writes the receipt, checks that the installed server starts and registers the chosen clients.
+3. [`setup.js`](../src/setup.js) asks for the choices in system dialogs, signs in once, deletes the saved password if the user chose not to save it and removes the registrations of clients that are no longer chosen. It then writes the receipt, checks that the installed server starts and registers the chosen clients.
 
 Only one setup or removal runs at a time. Running setup again is the way to update, repair, change the password or change the saving choice. It keeps the account, the clients and the receipt boundary unless the command names other clients or another start date. To use another account, remove Mail MCP first. A bad update is fixed by installing the earlier commit.
 

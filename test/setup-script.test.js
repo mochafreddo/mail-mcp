@@ -36,9 +36,17 @@ function fixture(t) {
   mkdirSync(bin);
   mkdirSync(join(source,'src'),{recursive:true});
   for(const name of ['setup.sh','src/bootstrap.js','src/install-paths.js']) cpSync(join(project,name),join(source,name));
-  writeFileSync(join(source,'src/setup.js'),`import dep from 'dep';
-console.log(JSON.stringify({args:process.argv.slice(2),dep,runtime:process.execPath}));
-if (process.argv[2]==='fail') process.exitCode=1;\n`);
+  writeFileSync(join(source,'src/setup.js'),`import {existsSync,readFileSync,renameSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import dep from 'dep';
+export async function runSetup(action,request) {
+  const base=process.env.HOME+'/.mail-mcp/';
+  let locked=false;
+  try {new DatabaseSync(base+'lock',{timeout:0}).exec('BEGIN EXCLUSIVE');} catch {locked=true;}
+  if (action==='remove' && existsSync(base+'app')) renameSync(base+'app',base+'app.new');
+  return {stage:action==='remove'?'removed':'installed',action,request,dep,locked,pid:process.pid,
+    from:import.meta.dirname,old:existsSync(base+'app.old')};
+}\n`);
   const dependencies={dep:'file:'+dependency},devDependencies={dev:'file:'+dependency};
   const lock=integrity=>writeFileSync(join(source,'package-lock.json'),JSON.stringify({name:'mail-mcp',version:'1.0.0',lockfileVersion:3,
     packages:{'':{name:'mail-mcp',version:'1.0.0',dependencies,devDependencies},'node_modules/dep':{version:'1.0.0',resolved:dependencies.dep,integrity,hasInstallScript:true},
@@ -80,15 +88,18 @@ test('setup installs a private copy and replaces the previous one',t=>{
   f.installOld('app.new');
   const {status,output,stderr}=f.run('install','--clients','codex','--time-zone','Asia/Seoul');
   assert.equal(status,0,stderr);
-  assert.deepEqual(output,{args:['install','--clients','codex','--time-zone','Asia/Seoul'],dep:'dependency',runtime:join(f.app,'node')});
+  assert.partialDeepStrictEqual(output,{action:'install',request:{clients:['codex'],timeZone:'Asia/Seoul'},
+    dep:'dependency',locked:true,from:join(f.app,'src')});
   assert.match(f.requests(),new RegExp(`https://nodejs.org/dist/${version}/${archive}`));
   assert.deepEqual(f.copies(),['app']);
   assert.deepEqual(readdirSync(join(f.app,'node_modules')).filter(name=>!name.startsWith('.')),['dep']);
   assert.equal(existsSync(join(f.app,'node_modules/dep/script-ran')),false);
   assert.deepEqual(readdirSync(f.app).sort(),['node','node_modules','package-lock.json','package.json','src']);
 
+  f.installOld('app.old');
   const removal=f.run('remove');
-  assert.deepEqual(removal.output.args,['remove']);
+  assert.partialDeepStrictEqual(removal,{status:0,output:{action:'remove',locked:true,old:false}});
+  assert.equal(existsSync(f.base),false);
   assert.equal(f.requests().trim().split('\n').length,1,'removal uses the installed copy');
 });
 
@@ -124,7 +135,7 @@ test('personal npm settings cannot change what gets installed',t=>{
 
 test('a second run stops while the first one is open',t=>{
   const f=fixture(t);
-  f.installOld();
+  assert.equal(f.run('install').status,0);
   const first=new DatabaseSync(join(f.base,'lock'));
   first.exec('BEGIN EXCLUSIVE');
   for(const action of ['install','remove']) {
@@ -132,16 +143,22 @@ test('a second run stops while the first one is open',t=>{
     assert.deepEqual(f.copies(),['app']);
   }
   first.close();
-  assert.equal(f.run('install').status,0);
-  const second=new DatabaseSync(join(f.base,'lock'));
-  second.exec('BEGIN EXCLUSIVE');
-  assert.deepEqual(f.run('remove').output,{stage:'stopped',code:'SETUP_RUNNING'});
-  second.close();
+  assert.equal(f.run('remove').status,0);
 });
 
 test('removal without an installed copy installs nothing',t=>{
   const f=fixture(t);
-  const {output}=f.run('remove');
-  assert.deepEqual([output.args,output.runtime],[['remove'],join(f.base,'app.new/node')]);
-  assert.deepEqual(f.copies(),[]);
+  for(const args of [['remove'],['--','remove']]) {
+    const {output}=f.run(...args);
+    assert.partialDeepStrictEqual(output,{action:'remove',from:join(f.base,'app.new/src')});
+    assert.equal(existsSync(f.base),false);
+  }
+});
+
+test('rejected arguments change nothing',t=>{
+  const f=fixture(t);
+  for(const args of [[],['erase'],['install','remove'],['install','--password','synthetic']]) {
+    assert.deepEqual(f.run(...args),{status:1,output:{stage:'stopped',code:'INPUT_REJECTED'},stderr:''});
+  }
+  assert.equal(existsSync(f.base),false);
 });

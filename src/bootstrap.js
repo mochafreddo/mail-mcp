@@ -1,22 +1,34 @@
 // Runs before the dependencies exist, so it can import only Node modules and files that do the same.
 import {spawnSync} from 'node:child_process';
-import {constants,copyFileSync,cpSync,existsSync,mkdirSync,renameSync,rmSync} from 'node:fs';
+import {constants,copyFileSync,cpSync,existsSync,mkdirSync,renameSync,rmdirSync,rmSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {fileURLToPath} from 'node:url';
-import {installPaths,startCommand} from './install-paths.js';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {parseArgs} from 'node:util';
+import {installPaths} from './install-paths.js';
 
 const source=fileURLToPath(new URL('../',import.meta.url));
-const {base,app,next,previous,lock}=installPaths(homedir());
-const setupArguments=process.argv.slice(2);
+const {base,app,next,previous,lock,receipt}=installPaths(homedir());
+
+function readArguments() {
+  try {
+    const {positionals:[action,...rest],values}=parseArgs({allowPositionals:true,options:{
+      clients:{type:'string'},since:{type:'string'},'time-zone':{type:'string'}
+    }});
+    if (['install','remove'].includes(action) && !rest.length) {
+      return {action,request:{clients:values.clients?.split(','),since:values.since,timeZone:values['time-zone']}};
+    }
+  } catch {}
+  throw Error('INPUT_REJECTED');
+}
 
 function holdLock() {
   mkdirSync(base,{recursive:true,mode:0o700});
   const holder=new DatabaseSync(lock,{timeout:0});
   try {
     // The system releases this lock when the process ends, even after a crash.
-    holder.exec('BEGIN EXCLUSIVE');
+    holder.exec('PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE');
   } catch {
     throw Error('SETUP_RUNNING');
   }
@@ -34,7 +46,7 @@ function installDependencies() {
 }
 
 function buildCopy() {
-  for (const path of [next,previous]) rmSync(path,{recursive:true,force:true});
+  rmSync(next,{recursive:true,force:true});
   mkdirSync(next,{mode:0o700});
   for (const name of ['src','package.json','package-lock.json']) cpSync(join(source,name),join(next,name),{recursive:true});
   copyFileSync(process.execPath,join(next,'node'),constants.COPYFILE_FICLONE);
@@ -52,31 +64,44 @@ function replaceCopy() {
   rmSync(previous,{recursive:true,force:true});
 }
 
-function runSetup(copy) {
-  const {command,args}=startCommand(copy,'setup.js');
-  return spawnSync(command,[...args,...setupArguments],{stdio:'inherit'}).status??1;
+async function run({action,request}) {
+  if (existsSync(app)) rmSync(previous,{recursive:true,force:true});
+  else if (existsSync(previous)) renameSync(previous,app);
+  let copy=app;
+  if (action==='install') {
+    buildCopy();
+    replaceCopy();
+  } else if (!existsSync(app)) {
+    buildCopy();
+    copy=next;
+  }
+  const {runSetup}=await import(pathToFileURL(join(copy,'src/setup.js')));
+  return runSetup(action,request);
 }
 
-function run() {
-  const removing=setupArguments[0]==='remove';
-  if (!existsSync(app) && existsSync(previous)) renameSync(previous,app);
-  if (removing && existsSync(app)) return runSetup(app);
-  buildCopy();
-  if (removing) return runSetup(next);
-  replaceCopy();
-  return runSetup(app);
+function cleanUp() {
+  rmSync(next,{recursive:true,force:true});
+  if (existsSync(app) || existsSync(receipt)) return;
+  // Another run can start once the lock file is gone, so nothing else may follow except the empty directory.
+  rmSync(lock);
+  try {
+    rmdirSync(base);
+  } catch {}
 }
 
+let result;
 try {
+  const command=readArguments();
   const holder=holdLock();
   try {
-    process.exitCode=run();
+    result=await run(command);
   } finally {
-    rmSync(next,{recursive:true,force:true});
+    cleanUp();
     holder.close();
   }
 } catch (error) {
-  const code=/^(SETUP|DEPENDENCY)_[A-Z]+$/.test(error.message)?error.message:'COPY_FAILED';
-  console.log(JSON.stringify({stage:'stopped',code}));
-  process.exitCode=1;
+  const code=/^(INPUT|SETUP|DEPENDENCY)_[A-Z]+$/.test(error.message)?error.message:'COPY_FAILED';
+  result={stage:'stopped',code};
 }
+console.log(JSON.stringify(result));
+if (!['installed','removed'].includes(result.stage)) process.exitCode=1;

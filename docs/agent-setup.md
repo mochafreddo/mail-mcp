@@ -37,7 +37,7 @@ Setup prints one JSON line and exits 0 only for `installed` and `removed`.
 
 | Result | Next step |
 | --- | --- |
-| `incomplete` | `clients` names each app that was not registered or not removed. `conflict` means that a `mail-mcp` entry exists that setup did not write. `unavailable` means that the app was not found. Ask the user before changing that entry, then run setup again. If an app that should lose access is named, nothing else has changed yet. |
+| `incomplete` | `clients` names each app that was not registered or not removed. `conflict` means that a `mail-mcp` entry exists that setup did not write. `unavailable` means that the app was not found. Ask the user before changing that entry, then run setup again. If the named app was to lose access, setup has not yet changed the start date, saved a new password or registered other apps. |
 | `USER_CANCELLED` | The user closed a dialog. Run setup again when they are ready. |
 | `SETUP_RUNNING` | Another run is still open, often because its dialog waits for an answer. Ask the user to answer or cancel that dialog. |
 | `CLIENTS_REQUIRED`, `INPUT_REJECTED` | Correct the command. |

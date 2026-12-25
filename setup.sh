@@ -10,7 +10,7 @@ stop() {
 source=$(cd "$(dirname "$0")" && pwd)
 app="$HOME/.mail-mcp/app"
 if [ "${1:-}" = remove ] && [ -x "$app/node" ]; then
-  exec "$app/node" "$app/src/bootstrap.js" "$@"
+  exec "$app/node" --use-system-ca --disable-sigusr1 "$app/src/bootstrap.js" "$@"
 fi
 
 [ "$(uname -s)" = Darwin ] || stop PLATFORM_UNSUPPORTED
@@ -33,4 +33,4 @@ actual=$(shasum -a 256 "$work/$archive")
 [ "${actual%% *}" = "$expected" ] || stop RUNTIME_REJECTED
 mkdir "$work/node"
 tar -xf "$work/$archive" -C "$work/node" --strip-components 1 || stop RUNTIME_REJECTED
-"$work/node/bin/node" "$source/src/bootstrap.js" "$@"
+"$work/node/bin/node" --use-system-ca --disable-sigusr1 "$source/src/bootstrap.js" "$@"

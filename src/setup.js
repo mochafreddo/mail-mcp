@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
-import {existsSync,readdirSync,renameSync,rmdirSync,rmSync} from 'node:fs';
+import {existsSync,renameSync,rmSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {delimiter} from 'node:path';
-import {isDeepStrictEqual,parseArgs} from 'node:util';
+import {isDeepStrictEqual} from 'node:util';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {z} from 'zod';
@@ -79,6 +79,10 @@ export async function install(request,{home,ui,keychain,discover,check,detection
   const {username,password,uidValidity}=await signIn({ui,discover},current?.username);
   if (current && current.uidValidity!==uidValidity) await ui.confirmNewMailbox();
 
+  if (!savePassword) {
+    await keychain.remove();
+    if (current) writeReceipt(paths.receipt,Object.assign(current,{savePassword}));
+  }
   const registrations=current?.registrations??{};
   const statuses={};
   for (const client of Object.keys(registrations).filter(client=>!clients.includes(client))) {
@@ -87,7 +91,6 @@ export async function install(request,{home,ui,keychain,discover,check,detection
   if (Object.values(statuses).includes('conflict')) return {stage:'incomplete',clients:statuses};
 
   if (savePassword) await keychain.save(password);
-  else await keychain.remove();
   const record=()=>writeReceipt(paths.receipt,{username,uidValidity,startBoundary,savePassword,registrations});
   record();
 
@@ -121,8 +124,7 @@ export async function remove({home,ui,keychain,detection}) {
     rmSync(paths.next,{recursive:true,force:true});
     renameSync(paths.app,paths.next);
   }
-  for (const path of [paths.next,paths.previous,paths.lock]) rmSync(path,{recursive:true,force:true});
-  if (existsSync(paths.base) && !readdirSync(paths.base).length) rmdirSync(paths.base);
+  rmSync(paths.next,{recursive:true,force:true});
   return {stage:'removed'};
 }
 
@@ -139,29 +141,13 @@ export async function checkServer(server) {
   }
 }
 
-function readArguments() {
+export async function runSetup(action,request) {
+  const home=homedir();
+  const context={home,ui:setupDialogs,keychain:keychainPassword(loginKeychain(home)),discover:discoverInbox,check:checkServer,
+    detection:{platform:process.platform,home,binDirs:(process.env.PATH??'').split(delimiter),appDirs:['/Applications']}};
   try {
-    const {positionals,values}=parseArgs({allowPositionals:true,options:{
-      clients:{type:'string'},since:{type:'string'},'time-zone':{type:'string'}
-    }});
-    const action=z.tuple([z.enum(['install','remove'])]).parse(positionals)[0];
-    return {action,request:{clients:values.clients?.split(','),since:values.since,timeZone:values['time-zone']}};
-  } catch {
-    throw new MailError('INPUT_REJECTED');
-  }
-}
-
-if (import.meta.main) {
-  let result;
-  try {
-    const {action,request}=readArguments();
-    const home=homedir();
-    const context={home,ui:setupDialogs,keychain:keychainPassword(loginKeychain(home)),discover:discoverInbox,check:checkServer,
-      detection:{platform:process.platform,home,binDirs:(process.env.PATH??'').split(delimiter),appDirs:['/Applications']}};
-    result=action==='remove'?await remove(context):await install(request,context);
+    return await (action==='remove'?remove(context):install(request,context));
   } catch (error) {
-    result={stage:'stopped',code:error instanceof MailError?error.code:'SETUP_FAILED'};
+    return {stage:'stopped',code:error instanceof MailError?error.code:'SETUP_FAILED'};
   }
-  console.log(JSON.stringify(result));
-  if (!['installed','removed'].includes(result.stage)) process.exitCode=1;
 }

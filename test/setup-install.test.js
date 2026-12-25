@@ -130,6 +130,8 @@ test('only chosen clients stay registered and an occupied name is reported',asyn
   const f=fixture(t);
   await assert.rejects(f.install({clients:['cursor']}),{code:'CLIENT_UNAVAILABLE'});
   await assert.rejects(f.install({}),{code:'CLIENTS_REQUIRED'});
+  await assert.rejects(f.install({clients:['codex','unknown']}),{code:'INPUT_REJECTED'});
+  await assert.rejects(f.install({clients:['codex'],since:'synthetic'}),{code:'INPUT_REJECTED'});
   assert.deepEqual(f.shown,[]);
   const other=JSON.stringify({theme:'dark',mcpServers:{'mail-mcp':{command:'/other'}}});
   writeFileSync(join(f.home,'.claude.json'),other);
@@ -143,14 +145,19 @@ test('only chosen clients stay registered and an occupied name is reported',asyn
 
 test('an app that loses access never gets a changed start date',async t=>{
   const f=fixture(t);
+  f.saving=true;
   await f.install({clients:['codex','claude-code'],since:'2026-01-01',timeZone:'UTC'});
   const change={clients:['codex'],since:'all'};
   const file=join(f.home,'.claude.json'),registered=readFileSync(file,'utf8');
   writeFileSync(file,registered.replace('--use-system-ca','--edited'));
-  f.saving=true;
+  f.saved='kept';
   assert.deepEqual(await f.install(change),{stage:'incomplete',clients:{'claude-code':'conflict'}});
   assert.equal(f.receipt().startBoundary.date,'2026-01-01');
+  assert.equal(f.saved,'kept');
+  f.saving=false;
+  assert.equal((await f.install(change)).stage,'incomplete');
   assert.equal(f.saved,undefined);
+  assert.partialDeepStrictEqual(f.receipt(),{savePassword:false,startBoundary:{date:'2026-01-01'}});
   writeFileSync(file,registered);
   await assert.rejects(install(change,{...f,check:async()=>{throw Error('interrupted');}}));
   assert.equal(readFileSync(file,'utf8').includes('mail-mcp'),false);
@@ -177,14 +184,13 @@ test('remove deletes everything setup added and nothing else',async t=>{
   f.accept=true;
   assert.deepEqual(await f.remove(),{stage:'removed'});
   assert.equal(f.saved,undefined);
-  assert.equal(existsSync(join(f.home,'.mail-mcp')),false);
+  assert.deepEqual(readdirSync(join(f.home,'.mail-mcp')),[]);
   assert.deepEqual(JSON.parse(readFileSync(join(f.home,'.claude.json'),'utf8')),{theme:'dark',mcpServers:{}});
   assert.equal(f.settings().includes('mail-mcp'),false);
 
-  mkdirSync(join(f.home,'.mail-mcp/app.old'),{recursive:true});
   writeFileSync(join(f.home,'.mail-mcp/receipt.json.new'),username);
   assert.deepEqual(await f.remove(),{stage:'removed'});
-  assert.equal(existsSync(join(f.home,'.mail-mcp')),false);
+  assert.deepEqual(readdirSync(join(f.home,'.mail-mcp')),[]);
 });
 
 test('remove keeps the receipt until a changed registration can be removed',async t=>{
@@ -203,6 +209,28 @@ test('remove keeps the receipt until a changed registration can be removed',asyn
   assert.deepEqual(Object.keys(f.receipt().registrations),['claude-code']);
   writeFileSync(file,original);
   assert.deepEqual(await f.remove(),{stage:'removed'});
+});
+
+for(const [client,name] of [['codex','.codex/config.toml'],['claude-code','.claude.json']]) {
+  test('remove keeps an unrelated '+client+' entry that only mentions the installed copy',async t=>{
+    const f=fixture(t);
+    await f.install({clients:[client]});
+    const file=join(f.home,name),command=JSON.stringify(join(f.home,'.mail-mcp/app/node'));
+    const other=client==='codex'?`note = ${command}\n[mcp_servers.mail-mcp]\ncommand = "/other"\n`
+      :`{"note":${command},"mcpServers":{"mail-mcp":{"command":"/other"}}}`;
+    writeFileSync(file,other);
+    assert.deepEqual(await f.remove(),{stage:'removed'});
+    assert.equal(readFileSync(file,'utf8'),other);
+  });
+}
+
+test('remove keeps a Codex entry that still starts the installed copy',async t=>{
+  const f=fixture(t);
+  await f.install({clients:['codex']});
+  const file=join(f.home,'.codex/config.toml'),edited=readFileSync(file,'utf8').replace(/^env.*\n/m,'');
+  writeFileSync(file,edited);
+  assert.deepEqual(await f.remove(),{stage:'incomplete',clients:['codex']});
+  assert.equal(readFileSync(file,'utf8'),edited);
 });
 
 test('the installed server check starts the server without signing in',async t=>{

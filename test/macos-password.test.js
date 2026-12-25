@@ -97,17 +97,8 @@ test('dialog text cannot change the script',t=>{
   assert.equal(spawnSync('/usr/bin/osascript',['-'],{input:literal,encoding:'utf8'}).stdout,message+'\n');
 });
 
-test('commands report fixed codes before any dialog',t=>{
-  const home=temporary(t);
-  const run=(script,...args)=>{
-    const {status,stdout,stderr}=spawnSync(process.execPath,[fileURLToPath(new URL('../src/'+script,import.meta.url)),...args],
-      {encoding:'utf8',env:{HOME:home,PATH:'/usr/bin:/bin'},input:''});
-    return {status,output:(stdout+stderr).trim()};
-  };
-  assert.deepEqual(run('employee.js'),{status:1,output:'SETUP_REQUIRED'});
-  assert.deepEqual(run('setup.js','install'),{status:1,output:'{"stage":"stopped","code":"CLIENTS_REQUIRED"}'});
-  for(const rejected of [['install','--clients','cursor,unknown'],['install','--clients','cursor','--since','synthetic'],
-    ['install','--password','synthetic'],['erase'],[]]) {
-    assert.deepEqual(run('setup.js',...rejected),{status:1,output:'{"stage":"stopped","code":"INPUT_REJECTED"}'},rejected.join(' '));
-  }
+test('the server reports missing setup with a fixed code',t=>{
+  const {status,stdout,stderr}=spawnSync(process.execPath,[fileURLToPath(new URL('../src/employee.js',import.meta.url))],
+    {encoding:'utf8',env:{HOME:temporary(t)},input:''});
+  assert.deepEqual([status,stdout,stderr],[1,'','SETUP_REQUIRED\n']);
 });
